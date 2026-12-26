@@ -13,9 +13,11 @@
 - `npm start` — Same as `demo`, kept alive for browsing `http://127.0.0.1:4020/`.
 - `npm run proxy -- --config tollrail.routes.example.json` — Standalone zero-code reverse proxy (`:4022`).
 - `npm run pay -- <url> --protocol auto|x402|mpp-pull|mpp-push --asset EURC|XLM --max-spend 0.50 --allow-host localhost --idempotency-key <k> --json` — Autonomous CLI checkout client.
+- `stellar pay <url> ...` (`bin/stellar-pay.js`, install via `npm link`) — Official Stellar CLI plugin wrapper (GitHub topic: `stellar-cli-plugin`).
 - `npm run mcp` — Runs official `@modelcontextprotocol/server@2.6.0` MCP v2 stdio server (5 Zod-validated tools; stderr-only logging).
-- `npm run verify:proofs` — Independently verifies all contracts & TX hashes in `TESTNET_PROOFS.json` against public Horizon & Soroban RPC (zero local secrets).
-- `npm test` — Runs `40` unit, adversarial, security, MCP v2 stdio, `getEvents` reconciliation, Playground SSRF/rate-limit, graceful `SIGTERM`, and live Stellar Testnet E2E tests.
+- `npm run conformance` — Executes `12` fail-closed wallet-guard, auth-entry, idempotency & replay safety vectors (`$0` spend).
+- `npm run verify:proofs` — Independently verifies all `14` contracts, payment channels & TX hashes in `TESTNET_PROOFS.json` (`--sync-docs` updates `docs/proofs.json` for GitHub Pages).
+- `npm test` — Runs `44` unit, adversarial, plugin, RFC 9457, wallet-guard conformance, MCP v2 stdio, live `@stellar/mpp/channel` streaming (`open -> 3 off-chain chunks -> close`), `getEvents` reconciliation, Playground SSRF/rate-limit, graceful `SIGTERM`, and live Stellar Testnet E2E tests.
 
 ## MCP v2 Client Configuration
 ```json

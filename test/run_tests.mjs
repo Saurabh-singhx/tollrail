@@ -1,4 +1,4 @@
-// Tollrail Phase 2C Hardened Test Suite (40 unit, security, adversarial, MCP v2, getEvents, Playground & LIVE Stellar Testnet E2E tests).
+// Tollrail Phase 3 Hardened Test Suite (44 unit, security, adversarial, plugin, RFC 9457, wallet guard, MCP v2, MPP channel, getEvents, Playground & LIVE Stellar Testnet E2E tests).
 // Covers: x402 v2 (EURC SAC + Native XLM SAC), MPP Pull (fee-sponsored), MPP Push (client-broadcast hash),
 // Reverse Proxy + SSRF guard + upstream 5xx protection, Idempotency-Key caching, Replay 409,
 // Protocol 30 CAP-84 W-muxed contract decoding, official MCP v2 stdio server (5 tools),
@@ -14,6 +14,8 @@ import { MuxedAccount, StrKey } from '@stellar/stellar-sdk';
 import { NATIVE_XLM_SAC, PROJECT_ROOT, decimalToStroops, stroopsToDecimal } from '../src/config.js';
 import { createIdempotencyStore } from '../src/idempotency.js';
 import { detectMppCredentialMode } from '../src/mpp_bridge.js';
+import { deployPaymentChannel } from '../src/channel.js';
+import { createMppChannelCredential, decodeMppReceipt } from '../src/mpp_bridge.js';
 import { decodeSacTransferEvent, extractAmountFromValueJson } from '../src/onchain_indexer.js';
 import { buildUpstreamUrl, isUpstreamAllowed, matchProxyRoute } from '../src/proxy.js';
 import { decodeStellarAddress, verifyTransactionOnChain } from '../src/stellar_client.js';
@@ -922,6 +924,143 @@ try {
         child.kill('SIGTERM');
       });
       assert.equal(exitCode, 0, `Expected exit code 0 on SIGTERM, got ${exitCode}`);
+    });
+
+    await test('plugin 38: Stellar CLI plugin bin/stellar-pay.js --help and --dry-run work cleanly', async () => {
+      const execNode = (args) => new Promise((resolve, reject) => {
+        const c = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+        let out = '';
+        let err = '';
+        c.stdout.on('data', (d) => { out += d; });
+        c.stderr.on('data', (d) => { err += d; });
+        c.once('error', reject);
+        c.once('exit', (code) => resolve({ code, out, err }));
+      });
+      const help = await execNode([join(PROJECT_ROOT, 'bin/stellar-pay.js'), '--help']);
+      assert.equal(help.code, 0);
+      assert.match(help.out, /stellar pay <url>/i);
+      assert.match(help.out, /tollrail-pay <url>/i);
+      assert.match(help.out, /--allow-mainnet/i);
+
+      const dry = await execNode([join(PROJECT_ROOT, 'bin/stellar-pay.js'), `${apiUrl}/api/v1/network/fees`, '--dry-run', '--json']);
+      assert.equal(dry.code, 0, `stellar-pay dry-run failed: ${dry.err}`);
+      const dryJson = JSON.parse(dry.out);
+      assert.equal(dryJson.status, 402);
+      assert.equal(dryJson.dryRun, true);
+    });
+
+    await test('rfc9457 39: Error responses return application/problem+json while preserving 402 dual headers', async () => {
+      const r402 = await fetch(`${apiUrl}/api/v1/network/fees`);
+      assert.equal(r402.status, 402);
+      assert.match(r402.headers.get('content-type') || '', /application\/problem\+json/i);
+      assert.ok(r402.headers.get('payment-required'));
+      assert.ok(/^Payment\s+/i.test(r402.headers.get('www-authenticate') || ''));
+      const b402 = await r402.json();
+      assert.equal(b402.status, 402);
+      assert.ok(b402.type && b402.title && b402.detail && b402.instance);
+
+      const r400 = await fetch(`${apiUrl}/api/v1/network/fees`, {
+        headers: { 'X-Tollrail-Mpp-Asset': 'INVALID' },
+      });
+      assert.equal(r400.status, 400);
+      assert.match(r400.headers.get('content-type') || '', /application\/problem\+json/i);
+      const b400 = await r400.json();
+      assert.equal(b400.charged, false);
+      assert.ok(b400.type && b400.title && b400.detail);
+    });
+
+    await test('conformance 40: Wallet safety conformance script exits 0 (12/12 vectors)', async () => {
+      const out = await new Promise((resolve, reject) => {
+        const c = spawn(process.execPath, [join(PROJECT_ROOT, 'scripts/conformance.mjs')], { stdio: ['ignore', 'pipe', 'pipe'] });
+        let stdout = '';
+        let stderr = '';
+        c.stdout.on('data', (d) => { stdout += d; });
+        c.stderr.on('data', (d) => { stderr += d; });
+        c.once('error', reject);
+        c.once('exit', (code) => resolve({ code, stdout, stderr }));
+      });
+      assert.equal(out.code, 0, `conformance failed: ${out.stderr || out.stdout}`);
+      assert.match(out.stdout, /12 \/ 12 safety vectors passed/);
+    });
+
+    await test('live 41: @stellar/mpp/channel open -> 3 off-chain metered chunks -> close on-chain (zero Rust)', async () => {
+      const ch = await deployPaymentChannel({
+        buyerSecret: wallets.accounts.buyer.secretKey,
+        merchantPublicKey: wallets.accounts.merchant.publicKey,
+        tokenContractId: NATIVE_XLM_SAC,
+        depositDecimal: '0.10',
+        refundWaitingPeriod: 100,
+      });
+      assert.ok(ch.channelId.startsWith('C'));
+      const streamUrl = `${apiUrl}/api/v1/stream/ledgers?channel=${ch.channelId}&chunkPrice=0.01`;
+
+      // Minimal in-memory client cumulative store
+      const mem = new Map();
+      const cliStore = {
+        async get(k) { return mem.has(k) ? mem.get(k) : null; },
+        async put(k, v) { mem.set(k, v); },
+        async delete(k) { mem.delete(k); },
+        async update(k, fn) {
+          const cur = mem.has(k) ? mem.get(k) : null;
+          const next = await fn(cur);
+          if (next?.op === 'set') {
+            mem.set(k, next.value);
+            return next.result;
+          }
+          if (next?.op === 'noop') return next.result;
+          mem.set(k, next);
+          return next;
+        },
+      };
+
+      // 3 off-chain metered voucher chunks (cumulative: 0.01 -> 0.02 -> 0.03 XLM, zero on-chain tx per chunk!)
+      for (let chunk = 1; chunk <= 3; chunk++) {
+        const chalRes = await fetch(streamUrl);
+        assert.equal(chalRes.status, 402);
+        const wwwAuth = chalRes.headers.get('www-authenticate');
+        assert.ok(wwwAuth);
+        const cum = decimalToStroops((0.01 * chunk).toFixed(2));
+        const { authorization } = await createMppChannelCredential({
+          wwwAuthenticate: wwwAuth,
+          commitmentSecret: wallets.accounts.buyer.secretKey,
+          action: 'voucher',
+          cumulativeAmount: cum,
+          allowedChannels: [ch.channelId],
+          store: cliStore,
+        });
+        const okRes = await fetch(streamUrl, { headers: { Authorization: authorization } });
+        assert.equal(okRes.status, 200, `Chunk ${chunk} failed: HTTP ${okRes.status}`);
+        const okJson = await okRes.json();
+        assert.equal(okJson.settlementMode, 'off_chain_voucher');
+      }
+
+      // Close on-chain with final cumulative voucher (0.04 XLM)
+      const closeChalRes = await fetch(streamUrl);
+      assert.equal(closeChalRes.status, 402);
+      const { authorization: closeAuth } = await createMppChannelCredential({
+        wwwAuthenticate: closeChalRes.headers.get('www-authenticate'),
+        commitmentSecret: wallets.accounts.buyer.secretKey,
+        action: 'close',
+        cumulativeAmount: decimalToStroops('0.04'),
+        allowedChannels: [ch.channelId],
+        store: cliStore,
+      });
+      const closeRes = await fetch(streamUrl, { headers: { Authorization: closeAuth } });
+      assert.equal(closeRes.status, 200, `Channel close failed: HTTP ${closeRes.status}`);
+      const closeJson = await closeRes.json();
+      assert.equal(closeJson.settlementMode, 'on_chain_close');
+      assert.ok(/^[0-9a-f]{64}$/i.test(closeJson.txHash), `Expected close txHash, got ${closeJson.txHash}`);
+      const vc = await verifyTransactionOnChain(closeJson.txHash);
+      assert.equal(vc.confirmed, true);
+      liveEvidence.channel = {
+        channelId: ch.channelId,
+        wasmHash: ch.wasmHash,
+        openTxHash: ch.deployTxHash,
+        openLedger: ch.ledger,
+        closeTxHash: closeJson.txHash,
+        closeLedger: vc.ledger,
+        closeFeeStroops: vc.feeChargedStroops,
+      };
     });
   } finally {
     await closeServer(apiApp.server);

@@ -170,3 +170,41 @@ export function sendJson(res, status, payload, extraHeaders = {}) {
   });
   res.end(body);
 }
+
+const PROBLEM_TITLES = {
+  400: 'Bad Request',
+  402: 'Payment Required',
+  403: 'Forbidden',
+  404: 'Not Found',
+  409: 'Conflict',
+  429: 'Too Many Requests',
+  500: 'Internal Server Error',
+  502: 'Bad Gateway',
+};
+
+/**
+ * Emits an RFC 9457 Problem Details JSON response (`application/problem+json`)
+ * while preserving `error` / `charged` fields for backwards compatibility.
+ */
+export function sendProblemJson(res, status, payload = {}, extraHeaders = {}) {
+  const code = Number(status) || 500;
+  const detail = payload.detail || payload.reason || payload.error || PROBLEM_TITLES[code] || 'Error';
+  const slug = String(payload.error || PROBLEM_TITLES[code] || 'error')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '') || 'error';
+  const problem = {
+    type: payload.type || `https://tollrail.dev/problems/${slug}`,
+    title: payload.title || PROBLEM_TITLES[code] || 'Error',
+    status: code,
+    detail: String(detail),
+    ...(payload.instance ? { instance: payload.instance } : {}),
+    ...payload,
+  };
+  res.writeHead(code, {
+    'Content-Type': 'application/problem+json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
+  });
+  res.end(JSON.stringify(problem));
+}

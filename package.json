@@ -6,6 +6,7 @@
   "main": "src/server.js",
   "bin": {
     "tollrail-pay": "./bin/tollrail-pay.js",
+    "stellar-pay": "./bin/stellar-pay.js",
     "tollrail-mcp": "./bin/tollrail-mcp.js"
   },
   "engines": {
@@ -21,6 +22,7 @@
     "pay": "node bin/tollrail-pay.js",
     "mcp": "node bin/tollrail-mcp.js",
     "demo": "node src/demo.js",
+    "conformance": "node scripts/conformance.mjs",
     "verify:proofs": "node scripts/verify_proofs.mjs",
     "test": "node test/run_tests.mjs"
   },

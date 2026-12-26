@@ -70,6 +70,15 @@ export function createPersistentMppStore(filePath = MPP_REPLAY_FILE) {
     async update(key, updater) {
       const current = map.has(key) ? map.get(key) : null;
       const next = await updater(current);
+      if (next && typeof next === 'object' && 'op' in next) {
+        if (next.op === 'set') {
+          map.set(key, next.value);
+          flush();
+        } else if (next.op === 'delete') {
+          if (map.delete(key)) flush();
+        }
+        return next.result;
+      }
       if (next === null || next === undefined) {
         map.delete(key);
       } else {
@@ -242,4 +251,105 @@ export async function createMppAuthorization({
   const authorization =
     typeof credential === 'string' ? credential : mppx.Credential.serialize(credential);
   return { authorization, credential, challenge, requestUrl };
+}
+
+let cachedChannelMods = null;
+async function loadMppChannelMods() {
+  if (cachedChannelMods) return cachedChannelMods;
+  const base = join(PROJECT_ROOT, 'mpp-runtime', 'node_modules', '@stellar', 'mpp', 'dist');
+  const srvUrl = pathToFileURL(join(base, 'channel', 'server', 'index.js')).href;
+  const cliUrl = pathToFileURL(join(base, 'channel', 'client', 'index.js')).href;
+  const mppxModUrl = pathToFileURL(
+    join(PROJECT_ROOT, 'mpp-runtime', 'node_modules', 'mppx', 'dist', 'index.js'),
+  ).href;
+  const [srv, cli, mppx] = await Promise.all([import(srvUrl), import(cliUrl), import(mppxModUrl)]);
+  cachedChannelMods = { srv, cli, mppx };
+  return cachedChannelMods;
+}
+
+/**
+ * Creates a server-side `@stellar/mpp/channel` gateway bound to a deployed one-way
+ * payment channel contract on Stellar Testnet.
+ */
+export async function createMppChannelGateway({
+  channelAddress,
+  commitmentPublicKey,
+  recipient,
+  currency,
+  feePayerSecret,
+  secretKey = process.env.MPP_CHALLENGE_SECRET || randomBytes(32).toString('hex'),
+  rpcUrl = DEFAULT_RPC_URL,
+  network = STELLAR_TESTNET_CAIP2,
+  storeFile = MPP_REPLAY_FILE,
+  store: sharedStore = null,
+}) {
+  const { srv } = await loadMppChannelMods();
+  const store = sharedStore || createPersistentMppStore(storeFile);
+  const engine = srv.Mppx.create({
+    secretKey,
+    methods: [
+      srv.stellar.channel({
+        channel: channelAddress,
+        commitmentKey: commitmentPublicKey,
+        recipient,
+        currency,
+        decimals: TOKEN_DECIMALS,
+        network,
+        rpcUrl,
+        feePayer: feePayerSecret ? { envelopeSigner: feePayerSecret } : undefined,
+        store,
+      }),
+    ],
+  });
+
+  return {
+    channelAddress,
+    async handle(webRequest, { amountDecimal, description }) {
+      const handler = engine.channel({ amount: String(amountDecimal), description });
+      const result = await handler(webRequest);
+      if (result.status === 402) {
+        return {
+          ok: false,
+          status: 402,
+          wwwAuthenticate: result.challenge.headers.get('www-authenticate'),
+          body: await result.challenge.text(),
+        };
+      }
+      const wrapped = result.withReceipt(new Response('{}', { status: 200 }));
+      return {
+        ok: true,
+        status: 200,
+        receiptHeader: wrapped.headers.get('payment-receipt'),
+      };
+    },
+  };
+}
+
+/**
+ * Creates a client-side `@stellar/mpp/channel` voucher or close credential
+ * (`action: 'voucher' | 'close'`) signed off-chain with the funder commitment key.
+ */
+export async function createMppChannelCredential({
+  wwwAuthenticate,
+  commitmentSecret,
+  action = 'voucher',
+  cumulativeAmount = undefined,
+  allowedChannels = [],
+  rpcUrl = DEFAULT_RPC_URL,
+  store = null,
+}) {
+  const { cli, mppx } = await loadMppChannelMods();
+  const method = cli.stellar.channel({
+    commitmentSecret,
+    rpcUrl,
+    decimals: TOKEN_DECIMALS,
+    ...(allowedChannels.length > 0 ? { allowedChannels } : {}),
+    ...(store ? { store } : {}),
+  });
+  const challenge = mppx.Challenge.deserialize(wwwAuthenticate);
+  const context = { action, ...(cumulativeAmount !== undefined ? { cumulativeAmount: String(cumulativeAmount) } : {}) };
+  const credential = await method.createCredential({ challenge, context });
+  const authorization =
+    typeof credential === 'string' ? credential : mppx.Credential.serialize(credential);
+  return { authorization, credential, challenge };
 }

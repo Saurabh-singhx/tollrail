@@ -68,3 +68,17 @@ Protocol 30 supports CAP-84 muxed contract addresses (`W...`). In `@stellar/stel
 ## 6. MCP v2 Stdio Transport (`src/mcp_server.js`)
 
 Built on `@modelcontextprotocol/server@2.6.0` (`serveStdio(() => createTollrailMcpServer(opts))`) with `zod@4.6.7` input validation. All diagnostic messages write exclusively to `stderr` (`console.error`), preserving clean newline-delimited JSON-RPC frames on `stdout`. Tools delegate directly to the same spend-cap (`--max-spend`, daily budget) and host-allowlist engine used by `bin/tollrail-pay.js`.
+
+## 7. Zero-Rust `@stellar/mpp/channel` Streaming Payment Channels (`src/channel.js`)
+
+Instead of compiling Rust locally, `src/channel.js` instantiates the live Testnet one-way channel WASM (`f9b7fdf860ce427097226f45f72b336763ca55d46c967076a94eb9682d8c484b`) directly via `Operation.createCustomContract` with constructor `(token, from, commitment_key, to, amount, refund_waiting_period)`.
+
+- **Off-chain metered chunks (`GET /api/v1/stream/ledgers`):** Each `voucher` credential signs a cumulative stroops commitment verified against `prepare_commitment` simulation (zero on-chain tx fee per chunk).
+- **Atomic CAS Store:** `createPersistentMppStore.update()` implements `mppx`'s `{ op: 'set'|'delete'|'noop', result }` contract so challenge replay protection and monotonicity checks stay linearizable.
+- **Single-TX settlement:** On `action: 'close'`, the merchant (`to`) signs `close(amount, sig)` (satisfying `to.require_auth()`), receives the final cumulative balance, and refunds unspent collateral to the funder.
+
+## 8. RFC 9457 Problem Details & Fail-Closed Wallet Guard
+
+- **Errors (`sendProblemJson`):** All gateway/facilitator/proxy error responses (`400`, `402`, `403`, `404`, `409`, `429`, `500`, `502`) return `Content-Type: application/problem+json` with `type`, `title`, `status`, `detail`, and `instance` (preserving backwards-compatible `error` / `charged` fields and `402` dual headers).
+- **Wallet Guard (`src/wallet_guard.js`):** Invoked prior to every client signing step (CLI, `stellar pay`, MCP v2, Playground). Blocks `stellar:pubnet` unless explicitly allowed (`--allow-mainnet` / `TOLLRAIL_ALLOW_MAINNET=1`), enforces asset/recipient/amount/expiration checks, and rejects unexpected nested Soroban `subInvocations`. Verified deterministically by **`npm run conformance`** (`12 / 12` safety vectors).
+

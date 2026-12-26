@@ -2,12 +2,14 @@
 // Reads TESTNET_PROOFS.json and verifies every archived contract and transaction hash
 // directly against public Stellar Testnet Horizon and Soroban RPC with ZERO local secrets.
 
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { Address, Contract, xdr } from '@stellar/stellar-sdk';
 import { DEFAULT_HORIZON_URL, DEFAULT_RPC_URL, PROJECT_ROOT } from '../src/config.js';
 
-const PROOFS_PATH = process.argv[2] || join(PROJECT_ROOT, 'TESTNET_PROOFS.json');
+const args = process.argv.slice(2);
+const syncDocs = args.includes('--sync-docs');
+const PROOFS_PATH = args.find((a) => !a.startsWith('-')) || join(PROJECT_ROOT, 'TESTNET_PROOFS.json');
 
 async function verifyContractExists(contractId, rpcUrl) {
   const key = xdr.LedgerKey.contractData(
@@ -101,7 +103,39 @@ async function main() {
     }
   }
 
+  for (const [flow, ch] of Object.entries(proofs.channels || {})) {
+    total += 1;
+    try {
+      const check = await verifyContractExists(ch.channelId, rpcUrl);
+      if (check.ok) {
+        passed += 1;
+        console.log(`PASS [CHANNEL] ${flow}: ${ch.channelId} (lastModifiedLedger=${check.lastModifiedLedgerSeq})`);
+      } else {
+        console.error(`FAIL [CHANNEL] ${flow}: ${ch.channelId} — ${check.reason}`);
+      }
+      for (const txKey of ['openTxHash', 'closeTxHash']) {
+        if (!ch[txKey]) continue;
+        total += 1;
+        const txCheck = await verifyTransaction(ch[txKey], horizonUrl);
+        if (txCheck.ok) {
+          passed += 1;
+          console.log(`PASS [CHANNEL_${txKey.toUpperCase()}] ${flow}: ${ch[txKey]} (ledger=${txCheck.ledger}, fee=${txCheck.feeCharged} str)`);
+        } else {
+          console.error(`FAIL [CHANNEL_${txKey.toUpperCase()}] ${flow}: ${ch[txKey]} — ${txCheck.reason}`);
+        }
+      }
+    } catch (err) {
+      console.error(`FAIL [CHANNEL] ${flow}: ${err.message}`);
+    }
+  }
+
   console.log(`\nSUMMARY: ${passed} / ${total} on-chain proofs verified.`);
+  if (syncDocs && passed === total) {
+    const dest = join(PROJECT_ROOT, 'docs', 'proofs.json');
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(PROOFS_PATH, dest);
+    console.log(`Synced verified proofs -> ${dest}`);
+  }
   if (passed !== total) process.exitCode = 1;
 }
 

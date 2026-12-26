@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tollrail — Public Stellar Testnet Proof Verifier</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h1>Tollrail Testnet Verifier</h1>
+          <p class="subtitle">Zero-secret public proof verifier for dual-protocol x402 v2, MPP Charge, MPP Channel, and MCP v2 on Stellar Protocol 30</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="net-pill" id="rpc-pill">
+          <span class="dot" aria-hidden="true"></span>
+          Stellar Testnet · Read-only
+        </span>
+        <button type="button" class="btn-accent" id="verify-all-btn">Verify All Proofs Live</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="notice-bar" aria-label="Read-only verifier scope">
+        <strong>Public Read-Only Verifier:</strong> This GitHub Pages site holds zero private keys and makes direct browser calls to public Stellar Testnet Horizon &amp; Soroban RPC. To run the full Gateway, Reverse Proxy, MCP v2 Server, and Interactive Playground locally:
+        <code class="inline-cmd mono">npm install &amp;&amp; npm run demo &amp;&amp; npm start</code>
+      </section>
+
+      <section class="ledger-strip" aria-label="Live Testnet metrics">
+        <div class="kpi">
+          <span class="kpi-label">Archived proofs</span>
+          <span class="kpi-value mono" id="kpi-total">—</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">Live verified</span>
+          <span class="kpi-value mono ok-text" id="kpi-verified">—</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">Latest ledger</span>
+          <span class="kpi-value mono" id="kpi-ledger">—</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">SAC getEvents</span>
+          <span class="kpi-value mono" id="kpi-events">—</span>
+        </div>
+      </section>
+
+      <section class="panel" aria-label="Deployed contracts and payment channels">
+        <div class="panel-head">
+          <h2>Deployed SAC &amp; MPP Channel Contracts</h2>
+          <span class="muted mono" id="verify-status">Loaded from ./proofs.json — click “Verify All Proofs Live”.</span>
+        </div>
+        <div class="contract-grid" id="contracts-grid"></div>
+      </section>
+
+      <section class="panel" aria-label="Transaction proofs">
+        <div class="panel-head">
+          <h2>Verified Settlement Transactions</h2>
+          <span class="muted mono" id="network-meta">stellar:testnet · Protocol 30</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Flow</th>
+                <th>Protocol</th>
+                <th>Asset &amp; Amount</th>
+                <th>Ledger</th>
+                <th>Fee (stroops)</th>
+                <th>Transaction</th>
+                <th>Live Status</th>
+              </tr>
+            </thead>
+            <tbody id="txs-body">
+              <tr><td colspan="7" class="empty">Loading archived proofs…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Tollrail · MIT License · <a class="tx-link" href="https://github.com/Saurabh-singhx/tollrail" target="_blank" rel="noopener noreferrer">GitHub Repository</a></span>
+      <span class="mono muted">Horizon + Soroban RPC live browser verification</span>
+    </footer>
+  </div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

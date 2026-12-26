@@ -34,10 +34,11 @@ import {
   loadWallets,
   readJsonBody,
   sendJson,
+  sendProblemJson,
 } from './config.js';
 import { payEndpoint } from './cli.js';
 import { createIdempotencyStore } from './idempotency.js';
-import { createMppGateway, createPersistentMppStore, decodeMppReceipt, extractMppCredentialInfo } from './mpp_bridge.js';
+import { createMppChannelGateway, createMppGateway, createPersistentMppStore, decodeMppReceipt, extractMppCredentialInfo } from './mpp_bridge.js';
 import { indexOnChainTransfers } from './onchain_indexer.js';
 import { forwardToUpstream, loadProxyConfig, matchProxyRoute } from './proxy.js';
 import { appendSettlement, readSettlements, summarizeSettlements } from './store.js';
@@ -197,6 +198,25 @@ export async function createApiApp(opts = {}) {
   }
   const mppSupportedAssetCodes = [...mppGateways.keys()];
   const defaultMppAsset = mppGateways.has('XLM') ? mppGateways.get('XLM').asset : mppAsset;
+  const channelGateways = new Map();
+
+  async function getChannelGateway(channelId, commitmentPublicKey, tokenContractId) {
+    const cacheKey = `${channelId}:${commitmentPublicKey}:${tokenContractId}`;
+    if (channelGateways.has(cacheKey)) return channelGateways.get(cacheKey);
+    const gw = await createMppChannelGateway({
+      channelAddress: channelId,
+      commitmentPublicKey,
+      recipient: merchantAddress,
+      currency: tokenContractId,
+      feePayerSecret: wallets.accounts.merchant.secretKey,
+      secretKey: mppSharedSecret,
+      rpcUrl,
+      network: STELLAR_TESTNET_CAIP2,
+      store: mppSharedStore,
+    });
+    channelGateways.set(cacheKey, gw);
+    return gw;
+  }
 
   function getRouteMeta(path) {
     if (path === '/api/v1/network/fees') {
@@ -358,7 +378,7 @@ export async function createApiApp(opts = {}) {
         const remoteIp = String(req.socket?.remoteAddress || '');
         const isLocal = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
         if (!isLocal) {
-          return sendJson(res, 403, { error: 'Playground endpoint is restricted to localhost only' });
+          return sendProblemJson(res, 403, { error: 'Playground endpoint is restricted to localhost only', instance: path, charged: false });
         }
 
         const nowMs = Date.now();
@@ -366,7 +386,7 @@ export async function createApiApp(opts = {}) {
           playgroundRateWindow.shift();
         }
         if (playgroundRateWindow.length >= PLAYGROUND_LIMIT_PER_MIN) {
-          return sendJson(res, 429, { error: 'Playground rate limit reached (20 requests/min)' });
+          return sendProblemJson(res, 429, { error: 'Playground rate limit reached (20 requests/min)', instance: path, charged: false });
         }
         playgroundRateWindow.push(nowMs);
 
@@ -379,8 +399,10 @@ export async function createApiApp(opts = {}) {
           requestedPath.startsWith('/proxy/');
 
         if (!requestedPath.startsWith('/') || requestedPath.startsWith('//') || !isAllowedLocalPath) {
-          return sendJson(res, 400, {
+          return sendProblemJson(res, 400, {
             error: 'Invalid playground endpoint. Only local Tollrail routes (/api/v1/* or /proxy/*) are allowed.',
+            instance: path,
+            charged: false,
           });
         }
 
@@ -416,6 +438,95 @@ export async function createApiApp(opts = {}) {
         return sendJson(res, 200, { ...cleanRes, ledger, feeStroops, targetPath: requestedPath });
       }
 
+      // ---- @stellar/mpp/channel Metered Streaming Endpoint ----
+      if (req.method === 'GET' && path === '/api/v1/stream/ledgers') {
+        const channelId = urlObj.searchParams.get('channel') || '';
+        if (!/^C[A-Z2-7]{55}$/.test(channelId)) {
+          return sendProblemJson(res, 400, {
+            error: 'Valid Stellar Testnet channel contract ID (?channel=C...) is required',
+            instance: path,
+            charged: false,
+          });
+        }
+        const chunkPrice = urlObj.searchParams.get('chunkPrice') || '0.01';
+        const commitmentPub = urlObj.searchParams.get('commitmentKey') || opts.channelCommitmentKey || wallets.accounts.buyer.publicKey;
+        const tokenAsset = mppAssetByContract.get(urlObj.searchParams.get('currency') || '') || defaultMppAsset;
+        const gw = await getChannelGateway(channelId, commitmentPub, tokenAsset.contractId);
+
+        const headers = {};
+        if (req.headers.authorization) headers.Authorization = String(req.headers.authorization);
+        const webReq = new Request(urlObj.toString(), { method: 'GET', headers });
+        const chRes = await gw.handle(webReq, {
+          amountDecimal: chunkPrice,
+          description: `Tollrail metered ledger stream chunk (${chunkPrice} ${tokenAsset.code})`,
+        });
+
+        if (!chRes.ok) {
+          res.writeHead(402, {
+            'Content-Type': 'application/problem+json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            ...(chRes.wwwAuthenticate ? { 'WWW-Authenticate': chRes.wwwAuthenticate } : {}),
+          });
+          res.end(JSON.stringify({
+            type: 'https://tollrail.dev/problems/payment-required',
+            title: 'Payment Required',
+            status: 402,
+            detail: 'Provide an @stellar/mpp/channel voucher or close credential in Authorization: Payment.',
+            instance: path,
+            error: 'Payment Required',
+            channel: channelId,
+            assetCode: tokenAsset.code,
+            chunkPrice,
+          }));
+          return;
+        }
+
+        const receipt = decodeMppReceipt(chRes.receiptHeader);
+        const fees = await getNetworkFees({ rpcUrl, horizonUrl });
+        const isOnChainClose = receipt?.reference && /^[0-9a-fA-F]{64}$/.test(receipt.reference);
+        if (isOnChainClose) {
+          let ledger = null;
+          let feeStroops = null;
+          try {
+            const v = await verifyTransactionOnChain(receipt.reference, { rpcUrl, horizonUrl });
+            ledger = v.ledger;
+            feeStroops = v.feeChargedStroops;
+          } catch {
+            // Non-fatal
+          }
+          appendSettlement({
+            protocol: 'mpp-channel',
+            txHash: receipt.reference,
+            network: STELLAR_TESTNET_CAIP2,
+            ledger,
+            assetCode: tokenAsset.code,
+            assetContract: tokenAsset.contractId,
+            amountStroops: decimalToStroops(chunkPrice, tokenAsset.decimals),
+            feeStroops,
+            payer: commitmentPub,
+            payee: merchantAddress,
+            route: `GET ${path}`,
+            latencyMs: 0,
+          }, settlementsFile);
+        }
+
+        return sendJson(
+          res,
+          200,
+          {
+            stream: 'ledgers',
+            channel: channelId,
+            settlementMode: isOnChainClose ? 'on_chain_close' : 'off_chain_voucher',
+            txHash: isOnChainClose ? receipt.reference : null,
+            latestLedger: fees.latestLedger,
+            protocolVersion: fees.protocolVersion,
+            protocolCodename: fees.protocolCodename,
+            receipt,
+          },
+          chRes.receiptHeader ? { 'Payment-Receipt': chRes.receiptHeader, 'X-Tollrail-Protocol': 'mpp-channel' } : { 'X-Tollrail-Protocol': 'mpp-channel' },
+        );
+      }
+
       // ---- Dual-Protocol Paid Routes & Reverse Proxy ----
       const meta = req.method === 'GET' ? getRouteMeta(path) : null;
       if (meta) {
@@ -442,16 +553,22 @@ export async function createApiApp(opts = {}) {
             return;
           }
           if (check.action === 'conflict_replay') {
-            return sendJson(res, 409, {
+            return sendProblemJson(res, 409, {
+              title: 'Payment Replay Detected',
+              instance: path,
               error: 'REPLAY_DETECTED',
               reason: check.reason,
               previousTxHash: check.previousTxHash,
+              charged: false,
             });
           }
           if (check.action === 'conflict_key') {
-            return sendJson(res, 409, {
+            return sendProblemJson(res, 409, {
+              title: 'Idempotency Key Conflict',
+              instance: path,
               error: 'IDEMPOTENCY_KEY_CONFLICT',
               reason: check.reason,
+              charged: false,
             });
           }
         }
@@ -463,9 +580,11 @@ export async function createApiApp(opts = {}) {
         const requestedMppAssetRaw = req.headers['x-tollrail-mpp-asset'] || urlObj.searchParams.get('mppAsset');
         const requestedMppAssetCode = requestedMppAssetRaw ? String(requestedMppAssetRaw).trim().toUpperCase() : null;
         if (requestedMppAssetCode && !mppGateways.has(requestedMppAssetCode)) {
-          return sendJson(res, 400, {
+          return sendProblemJson(res, 400, {
             error: `Unsupported MPP asset: ${requestedMppAssetCode}`,
+            instance: path,
             supportedAssets: mppSupportedAssetCodes,
+            charged: false,
           });
         }
         const selectedMppEntry = mppGateways.get(requestedMppAssetCode || defaultMppAsset.code);
@@ -492,12 +611,17 @@ export async function createApiApp(opts = {}) {
 
           const dualHeaders = {
             ...x402Headers,
-            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Type': 'application/problem+json; charset=utf-8',
             'Cache-Control': 'no-store',
             ...(mppChal.wwwAuthenticate ? { 'WWW-Authenticate': mppChal.wwwAuthenticate } : {}),
           };
 
           const bodyObj = {
+            type: 'https://tollrail.dev/problems/payment-required',
+            title: 'Payment Required',
+            status: 402,
+            detail: `Pay via x402 v2 (PAYMENT-SIGNATURE) or MPP (Authorization: Payment) on ${STELLAR_TESTNET_CAIP2}.`,
+            instance: path,
             error: 'Payment Required',
             protocols: ['x402-v2', 'mpp-charge'],
             network: STELLAR_TESTNET_CAIP2,
@@ -534,15 +658,16 @@ export async function createApiApp(opts = {}) {
           fulfilled = await fulfillRoute(meta, urlObj, req.headers);
         } catch (dataErr) {
           const status = dataErr?.statusCode || 502;
-          return sendJson(res, status, { error: String(dataErr?.message || dataErr), charged: false });
+          return sendProblemJson(res, status, { error: String(dataErr?.message || dataErr), instance: path, charged: false });
         }
 
         // ---- Route A: MPP (Authorization: Payment ...) ----
         if (hasMppAuth) {
           const credInfo = extractMppCredentialInfo(authHeader);
           if (!credInfo.validShape) {
-            return sendJson(res, 400, {
+            return sendProblemJson(res, 400, {
               error: 'Malformed MPP Authorization: Payment credential',
+              instance: path,
               charged: false,
             });
           }
@@ -550,8 +675,9 @@ export async function createApiApp(opts = {}) {
           const mode = credInfo.mode;
           const credAssetObj = credInfo.currency ? mppAssetByContract.get(credInfo.currency) : null;
           if (credInfo.currency && !credAssetObj) {
-            return sendJson(res, 400, {
+            return sendProblemJson(res, 400, {
               error: `Unsupported MPP credential asset contract: ${credInfo.currency}`,
+              instance: path,
               supportedAssets: mppSupportedAssetCodes,
               charged: false,
             });
@@ -657,8 +783,9 @@ export async function createApiApp(opts = {}) {
             paymentHeader: x402Header,
           });
         } catch (x402Err) {
-          return sendJson(res, 400, {
+          return sendProblemJson(res, 400, {
             error: `Malformed x402 PAYMENT-SIGNATURE header: ${String(x402Err?.message || x402Err)}`,
+            instance: path,
             charged: false,
           });
         }
@@ -722,9 +849,9 @@ export async function createApiApp(opts = {}) {
       // ---- Static Dashboard UI ----
       if (req.method === 'GET' && serveStaticFile(res, path)) return;
 
-      return sendJson(res, 404, { error: 'Not found' });
+      return sendProblemJson(res, 404, { error: 'Not found', instance: path });
     } catch (err) {
-      return sendJson(res, 500, { error: String(err?.message || err) });
+      return sendProblemJson(res, 500, { error: String(err?.message || err), instance: path, charged: false });
     }
   });
 

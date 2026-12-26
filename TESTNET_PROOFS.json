@@ -5,7 +5,7 @@
   "protocolCodename": "Bell",
   "horizonUrl": "https://horizon-testnet.stellar.org",
   "rpcUrl": "https://soroban-testnet.stellar.org",
-  "capturedAt": "2026-12-26T02:53:00Z",
+  "capturedAt": "2026-12-26T17:00:38Z",
   "contracts": {
     "EURC_SAC": {
       "contractId": "CDP4X4PMOLNG4PFFWZNAK7T4RNLBC6TEPLWJJWLZJAP3O352KXY6JRBC",
@@ -17,78 +17,93 @@
       "explorerUrl": "https://stellar.expert/explorer/testnet/contract/CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
     }
   },
+  "channels": {
+    "mpp_channel_xlm": {
+      "channelId": "CB4XSFJBJQYKC2GWTNRMXTCR7GEGAKG7PWSBO56JYPPN33ZSGDERZKWB",
+      "wasmHash": "f9b7fdf860ce427097226f45f72b336763ca55d46c967076a94eb9682d8c484b",
+      "asset": "XLM",
+      "depositDecimal": "0.10",
+      "settledDecimal": "0.04",
+      "openTxHash": "54fc53bd8f5971764847e3e9f51cb678cdf1db7f82eccb6cb4eb754a1382d6d5",
+      "openLedger": 6456152,
+      "closeTxHash": "73f0e71df21944d29868e649cbee47f56701272e909c3e7aab3c02ae44fecfb4",
+      "closeLedger": 6456155,
+      "closeFeeStroops": "17226",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/contract/CB4XSFJBJQYKC2GWTNRMXTCR7GEGAKG7PWSBO56JYPPN33ZSGDERZKWB"
+    }
+  },
   "transactions": {
     "x402_eurc": {
       "protocol": "x402-v2",
       "asset": "EURC",
       "amount": "0.01",
-      "ledger": 6445968,
+      "ledger": 6456129,
       "feeStroops": "11598",
-      "txHash": "67e6d6ced2f6f1395a4049ee4f8236bb6c0d816b2cbf941291a8cc18a5805909",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/67e6d6ced2f6f1395a4049ee4f8236bb6c0d816b2cbf941291a8cc18a5805909"
+      "txHash": "784dbdb301d53d1f272ee50798bfe28a92f7d4c3a27f39b66a3c21b3b2d7e2fc",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/784dbdb301d53d1f272ee50798bfe28a92f7d4c3a27f39b66a3c21b3b2d7e2fc"
     },
     "x402_xlm": {
       "protocol": "x402-v2",
       "asset": "XLM",
       "amount": "0.10",
-      "ledger": 6445970,
+      "ledger": 6456131,
       "feeStroops": "10394",
-      "txHash": "bc7ea4f3769b41dfb449bc96887ef783111ad3a9ac77c5171cbdfbd1c2e4b462",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/bc7ea4f3769b41dfb449bc96887ef783111ad3a9ac77c5171cbdfbd1c2e4b462"
+      "txHash": "52c18a91f26a0e51b82e52fe0caa90690c3d2a9bbc4a16877f71eaee036f6f11",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/52c18a91f26a0e51b82e52fe0caa90690c3d2a9bbc4a16877f71eaee036f6f11"
     },
     "mpp_pull_xlm": {
       "protocol": "mpp-pull",
       "asset": "XLM",
       "amount": "0.05",
-      "ledger": 6445972,
+      "ledger": 6456133,
       "feeStroops": "10393",
-      "txHash": "d9a9b9bc03c06b480b0f6ccf9e1864dbefc3adf110a11143c643472fdb011e7f",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d9a9b9bc03c06b480b0f6ccf9e1864dbefc3adf110a11143c643472fdb011e7f"
+      "txHash": "d14959c2ae02f1b4a19767cedc7f1ec7c1ca86fa073523978a19c1398cc79da9",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d14959c2ae02f1b4a19767cedc7f1ec7c1ca86fa073523978a19c1398cc79da9"
     },
     "mpp_pull_eurc": {
       "protocol": "mpp-pull",
       "asset": "EURC",
       "amount": "0.01",
-      "ledger": 6445983,
+      "ledger": 6456147,
       "feeStroops": "11597",
-      "txHash": "886c2e974cfda94ca7d0920c604ccfe531c1cec4b6ba004d0ab0dd4fecfe9a60",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/886c2e974cfda94ca7d0920c604ccfe531c1cec4b6ba004d0ab0dd4fecfe9a60"
+      "txHash": "d3f1755639df4988afde4ada74bbf605c69a7c41969b541689aecb149e4dbd8e",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d3f1755639df4988afde4ada74bbf605c69a7c41969b541689aecb149e4dbd8e"
     },
     "mpp_push_xlm": {
       "protocol": "mpp-push",
       "asset": "XLM",
       "amount": "0.10",
-      "ledger": 6445973,
+      "ledger": 6456135,
       "feeStroops": "6942",
-      "txHash": "8909a2852904bab145fe2291ee727e190bb7cd8939bbfb31aa33f9f90eb7a505",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8909a2852904bab145fe2291ee727e190bb7cd8939bbfb31aa33f9f90eb7a505"
+      "txHash": "8b5f3eebf4df5f0d7e0a55244d46bd5b04bad88cf7904a54e69e28c4a2ed0b51",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8b5f3eebf4df5f0d7e0a55244d46bd5b04bad88cf7904a54e69e28c4a2ed0b51"
     },
     "reverse_proxy_eurc": {
       "protocol": "x402-v2",
       "asset": "EURC",
       "amount": "0.01",
-      "ledger": 6445975,
+      "ledger": 6456138,
       "feeStroops": "11598",
-      "txHash": "558851677d53d51e0c913525931037427a5bc22621359285702ee4d65877a59d",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/558851677d53d51e0c913525931037427a5bc22621359285702ee4d65877a59d"
+      "txHash": "ccd43ca2ebe47f452d3f09b48459acd914509523168122cb4816b1209c82caef",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ccd43ca2ebe47f452d3f09b48459acd914509523168122cb4816b1209c82caef"
     },
     "mcp_v2_eurc": {
       "protocol": "x402-v2",
       "asset": "EURC",
       "amount": "0.01",
-      "ledger": 6445979,
+      "ledger": 6456142,
       "feeStroops": "11598",
-      "txHash": "37912038dc9d43be48be016c8faabe8818ffb3447f71bc3c154d919dea318109",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/37912038dc9d43be48be016c8faabe8818ffb3447f71bc3c154d919dea318109"
+      "txHash": "ef71362bf24ac0107f0648e01a0dd52e3cc54ab96fde50740e87f7cd3d958c78",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ef71362bf24ac0107f0648e01a0dd52e3cc54ab96fde50740e87f7cd3d958c78"
     },
     "playground_xlm": {
       "protocol": "x402-v2",
       "asset": "XLM",
       "amount": "0.05",
-      "ledger": 6445981,
+      "ledger": 6456145,
       "feeStroops": "10394",
-      "txHash": "e25d361b34db21a8c1671e5d2da22f6271b28d87436b46cc1ac340134da8aea6",
-      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e25d361b34db21a8c1671e5d2da22f6271b28d87436b46cc1ac340134da8aea6"
+      "txHash": "de7e03752c5c6a76ea36f758c6926643e30ade5e2d1442838bd1c5ba3f036e63",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/de7e03752c5c6a76ea36f758c6926643e30ade5e2d1442838bd1c5ba3f036e63"
     }
   }
 }

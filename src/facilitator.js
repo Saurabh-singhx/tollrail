@@ -21,6 +21,7 @@ import {
   readJsonBody,
   resolveAssetCode,
   sendJson,
+  sendProblemJson,
 } from './config.js';
 import {
   appendSettlement,
@@ -119,12 +120,16 @@ export function createFacilitatorApp(opts = {}) {
         const digest = computePayloadDigest(paymentPayload);
         if (replayStore.has(digest)) {
           const prev = replayStore.get(digest);
-          return sendJson(res, 409, {
+          return sendProblemJson(res, 409, {
+            title: 'Payment Replay Detected',
+            instance: path,
             success: false,
             errorReason: 'replay_detected: payment payload already settled',
+            error: 'REPLAY_DETECTED',
             previousTransaction: prev?.txHash ?? null,
             transaction: '',
             network: paymentRequirements?.network || STELLAR_TESTNET_CAIP2,
+            charged: false,
           });
         }
 
@@ -168,11 +173,13 @@ export function createFacilitatorApp(opts = {}) {
         return sendJson(res, 200, result);
       }
 
-      return sendJson(res, 404, { error: 'Not found' });
+      return sendProblemJson(res, 404, { error: 'Not found', instance: path });
     } catch (err) {
-      return sendJson(res, 500, {
+      return sendProblemJson(res, 500, {
         error: String(err?.message || err),
+        instance: path,
         service: 'tollrail-facilitator',
+        charged: false,
       });
     }
   });

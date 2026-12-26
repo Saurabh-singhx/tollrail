@@ -23,6 +23,7 @@ import {
   stroopsToDecimal,
 } from './config.js';
 import { createMppAuthorization, decodeMppReceipt } from './mpp_bridge.js';
+import { assertSafeChallenge } from './wallet_guard.js';
 
 export function isHostAllowed(urlStr, allowHosts = []) {
   if (!allowHosts || allowHosts.length === 0) return true;
@@ -116,6 +117,7 @@ export async function payEndpoint(url, opts = {}) {
     maxSpend = null,
     dailyLimit = null,
     allowHosts = [],
+    allowMainnet = false,
     idempotencyKey = null,
     dryRun = false,
     wallets = null,
@@ -193,6 +195,13 @@ export async function payEndpoint(url, opts = {}) {
       dailyLimitDecimal: dailyLimit,
       ledgerFile,
     });
+    assertSafeChallenge({
+      network: bodyJson?.network || STELLAR_TESTNET_CAIP2,
+      assetContract: mppMeta.assetContract || null,
+      amountAtomic: mppAmountAtomic,
+      maxSpendDecimal: maxSpend,
+      allowMainnet,
+    });
 
     const { authorization } = await createMppAuthorization({
       wwwAuthenticate: wwwAuthHeader,
@@ -254,6 +263,14 @@ export async function payEndpoint(url, opts = {}) {
     maxSpendDecimal: maxSpend,
     dailyLimitDecimal: dailyLimit,
     ledgerFile,
+  });
+  assertSafeChallenge({
+    network: chosen.network || bodyJson?.network || STELLAR_TESTNET_CAIP2,
+    assetContract: chosen.asset,
+    payTo: chosen.payTo,
+    amountAtomic: chosen.amount,
+    maxSpendDecimal: maxSpend,
+    allowMainnet,
   });
 
   const buyerSigner = createEd25519Signer(walletBundle.accounts.buyer.secretKey, STELLAR_TESTNET_CAIP2);
