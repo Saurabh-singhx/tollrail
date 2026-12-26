@@ -1,0 +1,13 @@
+{
+  "name": "tollrail-mpp-runtime",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Isolated @stellar/mpp runtime pinned to @stellar/stellar-sdk 16.4.1 + mppx 0.6.29 (Protocol 30 Bell compatible; avoids peer mismatch with @x402/stellar 2.35.0 / SDK 17.5.0).",
+  "type": "module",
+  "dependencies": {
+    "@stellar/mpp": "0.7.1",
+    "@stellar/stellar-sdk": "^16.4.1",
+    "mppx": "0.6.29",
+    "viem": "^2.58.15"
+  }
+}

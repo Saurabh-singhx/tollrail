@@ -1,0 +1,23 @@
+{
+  "allowedUpstreamHosts": [
+    "api.coingecko.com",
+    "horizon-testnet.stellar.org",
+    "127.0.0.1",
+    "localhost"
+  ],
+  "routes": [
+    {
+      "pathPrefix": "/proxy/stellar-horizon",
+      "upstreamUrl": "https://horizon-testnet.stellar.org",
+      "methods": ["GET"],
+      "stripPrefix": true,
+      "prices": {
+        "EURC": "0.01",
+        "XLM": "0.05",
+        "USDC": "0.01"
+      },
+      "description": "Zero-code reverse proxy monetizing Stellar Horizon Testnet read endpoints behind x402 v2 + MPP.",
+      "timeoutMs": 15000
+    }
+  ]
+}

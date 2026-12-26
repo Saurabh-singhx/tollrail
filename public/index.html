@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tollrail — Stellar Protocol 30 Dual-Protocol Clearinghouse</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h1>Tollrail</h1>
+          <p class="subtitle">Dual-protocol (x402 v2 + MPP) Stellar Protocol 30 clearinghouse, MCP gateway, and live indexer</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="net-pill" id="net-status">
+          <span class="dot" aria-hidden="true"></span>
+          Stellar Testnet · Protocol 30
+        </span>
+        <button type="button" class="btn-primary" id="refresh-btn">Refresh</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="ledger-strip" aria-label="Settlement metrics">
+        <div class="kpi">
+          <span class="kpi-label">Settled transactions</span>
+          <span class="kpi-value mono" id="kpi-count">—</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">Protocol split</span>
+          <span class="kpi-value mono kpi-sm" id="kpi-proto-split">—</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">Multi-asset volume</span>
+          <span class="kpi-value mono kpi-sm" id="kpi-volume">—</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">Gas sponsored</span>
+          <span class="kpi-value mono asset-fee kpi-sm" id="kpi-fees">—</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">Median finality</span>
+          <span class="kpi-value mono" id="kpi-latency">—</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">Replays / idempotent</span>
+          <span class="kpi-value mono kpi-sm" id="kpi-guards">—</span>
+        </div>
+      </section>
+
+      <section class="split-panel" aria-label="Protocol mix bar">
+        <div class="split-head">
+          <h2>Settlement mix and active SAC contracts</h2>
+          <span class="muted mono" id="mix-caption">Waiting for settlements…</span>
+        </div>
+        <div class="split-bar" role="img" aria-label="x402 v2 and MPP settlement ratio">
+          <div class="seg seg-x402" id="seg-x402" style="width: 50%"></div>
+          <div class="seg seg-mpp" id="seg-mpp" style="width: 50%"></div>
+        </div>
+        <div class="meta-row" id="registry-row"></div>
+      </section>
+
+      <section class="playground-panel" aria-label="Live Testnet Payment Playground">
+        <div class="split-head">
+          <h2>Live Testnet payment playground</h2>
+          <span class="muted">Runs locally with ephemeral Testnet buyer wallet (0.50 cap)</span>
+        </div>
+        <div class="pg-controls">
+          <label class="pg-field">
+            <span>Protocol</span>
+            <select id="pg-protocol">
+              <option value="x402">x402 v2 (gasless)</option>
+              <option value="mpp-pull">MPP pull (sponsored)</option>
+              <option value="mpp-push">MPP push (client hash)</option>
+            </select>
+          </label>
+          <label class="pg-field">
+            <span>Asset</span>
+            <select id="pg-asset">
+              <option value="EURC">EURC SAC</option>
+              <option value="XLM">XLM SAC</option>
+            </select>
+          </label>
+          <label class="pg-field pg-grow">
+            <span>Endpoint</span>
+            <select id="pg-endpoint">
+              <option value="/api/v1/network/fees">GET /api/v1/network/fees</option>
+              <option value="/api/v1/account/W_PLACEHOLDER/forensics">GET /api/v1/account/[CAP-84 W…]/forensics</option>
+              <option value="/api/v1/asset/SAC_PLACEHOLDER/inspect">GET /api/v1/asset/[EURC SAC]/inspect</option>
+              <option value="/proxy/stellar-horizon/ledgers?limit=1&amp;order=desc">GET /proxy/stellar-horizon/ledgers</option>
+            </select>
+          </label>
+          <div class="pg-buttons">
+            <button type="button" class="btn-secondary" id="pg-dry-btn">Inspect 402 (Dry Run)</button>
+            <button type="button" class="btn-accent" id="pg-pay-btn">Execute Live Testnet Payment</button>
+          </div>
+        </div>
+        <div class="pg-status muted" id="pg-status">Choose a protocol, asset, and endpoint to inspect or settle a live payment on Stellar Testnet.</div>
+        <div class="pg-output hidden" id="pg-output">
+          <div class="pg-meta" id="pg-meta"></div>
+          <pre class="mono pg-json" id="pg-json"></pre>
+        </div>
+      </section>
+
+      <section class="table-section" aria-label="Clearinghouse and on-chain ledgers">
+        <div class="toolbar">
+          <div class="tab-group" role="tablist" aria-label="Ledger view">
+            <button type="button" class="tab-btn active" data-tab="settlements" role="tab" aria-selected="true">Tollrail settlements</button>
+            <button type="button" class="tab-btn" data-tab="onchain" role="tab" aria-selected="false">Live Soroban getEvents feed</button>
+          </div>
+          <div class="controls" id="settlements-controls">
+            <div class="filter-group" role="group" aria-label="Filter by protocol">
+              <button type="button" class="pchip active" data-proto="all">All</button>
+              <button type="button" class="pchip" data-proto="x402-v2">x402 v2</button>
+              <button type="button" class="pchip" data-proto="mpp-pull">MPP pull</button>
+              <button type="button" class="pchip" data-proto="mpp-push">MPP push</button>
+            </div>
+            <div class="filter-group" role="group" aria-label="Filter by asset">
+              <button type="button" class="chip active" data-asset="ALL">All</button>
+              <button type="button" class="chip" data-asset="EURC">EURC</button>
+              <button type="button" class="chip" data-asset="XLM">XLM</button>
+            </div>
+            <label class="sr-only" for="search-input">Filter hash, route, or payer</label>
+            <input id="search-input" class="search" type="search" placeholder="Filter hash, route, or payer…" />
+          </div>
+          <div class="controls hidden" id="onchain-controls">
+            <span class="muted mono" id="onchain-summary">Querying Soroban RPC…</span>
+            <button type="button" class="btn-secondary" id="onchain-refresh-btn">Scan getEvents</button>
+          </div>
+        </div>
+
+        <div class="table-wrap" id="tab-settlements">
+          <table>
+            <thead>
+              <tr>
+                <th>Time (UTC)</th>
+                <th>Protocol</th>
+                <th>Asset</th>
+                <th>Amount</th>
+                <th>Route</th>
+                <th>Ledger</th>
+                <th>Fee</th>
+                <th>Latency</th>
+                <th>Transaction</th>
+                <th>On-chain</th>
+              </tr>
+            </thead>
+            <tbody id="settlements-body">
+              <tr><td colspan="10" class="empty">Loading live settlements…</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="table-wrap hidden" id="tab-onchain">
+          <table>
+            <thead>
+              <tr>
+                <th>Ledger</th>
+                <th>Closed (UTC)</th>
+                <th>Asset</th>
+                <th>Amount</th>
+                <th>From</th>
+                <th>To</th>
+                <th>Transaction</th>
+                <th>Reconciliation</th>
+              </tr>
+            </thead>
+            <tbody id="onchain-body">
+              <tr><td colspan="8" class="empty">Click “Live Soroban getEvents feed” to scan on-chain SAC transfers.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="catalog-section" aria-label="Active dual-protocol routes">
+        <h2>Active dual-protocol intelligence and proxy routes</h2>
+        <div class="catalog-grid" id="catalog-grid"></div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Tollrail · Open-source MIT · Dual-protocol x402 v2 + MPP + MCP v2 gateway on Stellar Protocol 30</span>
+      <span class="mono" id="sponsor-label"></span>
+    </footer>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

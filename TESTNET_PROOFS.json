@@ -1,0 +1,94 @@
+{
+  "project": "Tollrail",
+  "network": "stellar:testnet",
+  "protocolVersion": 30,
+  "protocolCodename": "Bell",
+  "horizonUrl": "https://horizon-testnet.stellar.org",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "capturedAt": "2026-12-26T02:53:00Z",
+  "contracts": {
+    "EURC_SAC": {
+      "contractId": "CDP4X4PMOLNG4PFFWZNAK7T4RNLBC6TEPLWJJWLZJAP3O352KXY6JRBC",
+      "deployTxHash": "673d0064f181bd79cf3e14bf65287de6edf9fd4a55c6a6acd136e547d1c7eac0",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/contract/CDP4X4PMOLNG4PFFWZNAK7T4RNLBC6TEPLWJJWLZJAP3O352KXY6JRBC"
+    },
+    "XLM_SAC": {
+      "contractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/contract/CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+    }
+  },
+  "transactions": {
+    "x402_eurc": {
+      "protocol": "x402-v2",
+      "asset": "EURC",
+      "amount": "0.01",
+      "ledger": 6445968,
+      "feeStroops": "11598",
+      "txHash": "67e6d6ced2f6f1395a4049ee4f8236bb6c0d816b2cbf941291a8cc18a5805909",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/67e6d6ced2f6f1395a4049ee4f8236bb6c0d816b2cbf941291a8cc18a5805909"
+    },
+    "x402_xlm": {
+      "protocol": "x402-v2",
+      "asset": "XLM",
+      "amount": "0.10",
+      "ledger": 6445970,
+      "feeStroops": "10394",
+      "txHash": "bc7ea4f3769b41dfb449bc96887ef783111ad3a9ac77c5171cbdfbd1c2e4b462",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/bc7ea4f3769b41dfb449bc96887ef783111ad3a9ac77c5171cbdfbd1c2e4b462"
+    },
+    "mpp_pull_xlm": {
+      "protocol": "mpp-pull",
+      "asset": "XLM",
+      "amount": "0.05",
+      "ledger": 6445972,
+      "feeStroops": "10393",
+      "txHash": "d9a9b9bc03c06b480b0f6ccf9e1864dbefc3adf110a11143c643472fdb011e7f",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d9a9b9bc03c06b480b0f6ccf9e1864dbefc3adf110a11143c643472fdb011e7f"
+    },
+    "mpp_pull_eurc": {
+      "protocol": "mpp-pull",
+      "asset": "EURC",
+      "amount": "0.01",
+      "ledger": 6445983,
+      "feeStroops": "11597",
+      "txHash": "886c2e974cfda94ca7d0920c604ccfe531c1cec4b6ba004d0ab0dd4fecfe9a60",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/886c2e974cfda94ca7d0920c604ccfe531c1cec4b6ba004d0ab0dd4fecfe9a60"
+    },
+    "mpp_push_xlm": {
+      "protocol": "mpp-push",
+      "asset": "XLM",
+      "amount": "0.10",
+      "ledger": 6445973,
+      "feeStroops": "6942",
+      "txHash": "8909a2852904bab145fe2291ee727e190bb7cd8939bbfb31aa33f9f90eb7a505",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/8909a2852904bab145fe2291ee727e190bb7cd8939bbfb31aa33f9f90eb7a505"
+    },
+    "reverse_proxy_eurc": {
+      "protocol": "x402-v2",
+      "asset": "EURC",
+      "amount": "0.01",
+      "ledger": 6445975,
+      "feeStroops": "11598",
+      "txHash": "558851677d53d51e0c913525931037427a5bc22621359285702ee4d65877a59d",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/558851677d53d51e0c913525931037427a5bc22621359285702ee4d65877a59d"
+    },
+    "mcp_v2_eurc": {
+      "protocol": "x402-v2",
+      "asset": "EURC",
+      "amount": "0.01",
+      "ledger": 6445979,
+      "feeStroops": "11598",
+      "txHash": "37912038dc9d43be48be016c8faabe8818ffb3447f71bc3c154d919dea318109",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/37912038dc9d43be48be016c8faabe8818ffb3447f71bc3c154d919dea318109"
+    },
+    "playground_xlm": {
+      "protocol": "x402-v2",
+      "asset": "XLM",
+      "amount": "0.05",
+      "ledger": 6445981,
+      "feeStroops": "10394",
+      "txHash": "e25d361b34db21a8c1671e5d2da22f6271b28d87436b46cc1ac340134da8aea6",
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e25d361b34db21a8c1671e5d2da22f6271b28d87436b46cc1ac340134da8aea6"
+    }
+  }
+}

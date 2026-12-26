@@ -1,0 +1,36 @@
+{
+  "name": "tollrail",
+  "version": "2.0.0",
+  "description": "Dual-protocol (x402 v2 + MPP) multi-asset Stellar Protocol 30 payment gateway, drop-in reverse proxy, auto-negotiating CLI checkout, and on-chain agent payments indexer.",
+  "type": "module",
+  "main": "src/server.js",
+  "bin": {
+    "tollrail-pay": "./bin/tollrail-pay.js",
+    "tollrail-mcp": "./bin/tollrail-mcp.js"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "postinstall": "npm --prefix mpp-runtime install --no-audit --no-fund --legacy-peer-deps",
+    "setup:testnet": "node src/bootstrap.js",
+    "facilitator": "node src/facilitator.js",
+    "api": "node src/server.js",
+    "proxy": "node src/proxy.js",
+    "start": "node src/demo.js --keep-alive",
+    "pay": "node bin/tollrail-pay.js",
+    "mcp": "node bin/tollrail-mcp.js",
+    "demo": "node src/demo.js",
+    "verify:proofs": "node scripts/verify_proofs.mjs",
+    "test": "node test/run_tests.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
+    "@stellar/stellar-sdk": "^17.5.0",
+    "@x402/core": "^2.35.0",
+    "@x402/fetch": "^2.35.0",
+    "@x402/stellar": "^2.35.0",
+    "zod": "^4.6.7"
+  },
+  "license": "MIT"
+}

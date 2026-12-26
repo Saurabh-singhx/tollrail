@@ -1,0 +1,10 @@
+node_modules/
+mpp-runtime/node_modules/
+.env
+.env.*
+!.env.example
+.tollrail-local/
+data/*.jsonl
+data/*.json
+*.log
+.DS_Store
