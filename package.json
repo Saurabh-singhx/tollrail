@@ -22,6 +22,7 @@
     "pay": "node bin/tollrail-pay.js",
     "mcp": "node bin/tollrail-mcp.js",
     "demo": "node src/demo.js",
+    "demo:channel": "node scripts/demo_channel.mjs",
     "conformance": "node scripts/conformance.mjs",
     "verify:proofs": "node scripts/verify_proofs.mjs",
     "test": "node test/run_tests.mjs"

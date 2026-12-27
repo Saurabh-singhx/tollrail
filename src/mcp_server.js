@@ -8,7 +8,9 @@ import {
   API_PORT,
   DEFAULT_HORIZON_URL,
   DEFAULT_RPC_URL,
+  TOKEN_DECIMALS,
   buildPublicAssetRegistry,
+  decimalToStroops,
   loadWallets,
 } from './config.js';
 import { payEndpoint } from './cli.js';
@@ -25,9 +27,26 @@ function textResult(obj, isError = false) {
 
 export function createTollrailMcpServer(opts = {}) {
   const defaultBaseUrl = (opts.baseUrl || process.env.TOLLRAIL_API_URL || `http://127.0.0.1:${API_PORT}`).replace(/\/+$/, '');
-  const allowHosts = opts.allowHosts || (process.env.TOLLRAIL_ALLOW_HOSTS ? process.env.TOLLRAIL_ALLOW_HOSTS.split(',') : []);
+  const parsedAllowHosts = process.env.TOLLRAIL_ALLOW_HOSTS
+    ? process.env.TOLLRAIL_ALLOW_HOSTS.split(',').map((h) => h.trim()).filter(Boolean)
+    : [];
+  const allowHosts = opts.allowHosts || (parsedAllowHosts.length > 0 ? parsedAllowHosts : ['localhost', '127.0.0.1']);
+  const maxSpendCeiling = String(opts.maxSpendCeiling || process.env.TOLLRAIL_MCP_MAX_SPEND || '0.50');
+  const dailyLimit = String(opts.dailyLimit || process.env.TOLLRAIL_MCP_DAILY_LIMIT || '5.00');
+  const allowMainnet = Boolean(opts.allowMainnet) || String(process.env.TOLLRAIL_ALLOW_MAINNET || '') === '1';
   const rpcUrl = opts.rpcUrl || DEFAULT_RPC_URL;
   const horizonUrl = opts.horizonUrl || DEFAULT_HORIZON_URL;
+
+  function enforceSpendCeiling(requestedMaxSpend) {
+    const reqAtomic = BigInt(decimalToStroops(String(requestedMaxSpend), TOKEN_DECIMALS));
+    const capAtomic = BigInt(decimalToStroops(maxSpendCeiling, TOKEN_DECIMALS));
+    if (reqAtomic > capAtomic) {
+      throw new Error(
+        `MCP server policy blocked: requested maxSpend ${requestedMaxSpend} exceeds server ceiling ${maxSpendCeiling}`,
+      );
+    }
+    return String(requestedMaxSpend);
+  }
 
   const server = new McpServer({
     name: 'tollrail',
@@ -70,11 +89,14 @@ export function createTollrailMcpServer(opts = {}) {
     },
     async ({ url, protocol, asset, maxSpend, idempotencyKey }) => {
       try {
+        const boundedMaxSpend = enforceSpendCeiling(maxSpend);
         const res = await payEndpoint(url, {
           protocol,
           asset,
-          maxSpend,
+          maxSpend: boundedMaxSpend,
+          dailyLimit,
           allowHosts,
+          allowMainnet,
           idempotencyKey: idempotencyKey || null,
           rpcUrl,
           horizonUrl,
@@ -118,7 +140,16 @@ export function createTollrailMcpServer(opts = {}) {
     async ({ protocol, asset }) => {
       try {
         const url = `${defaultBaseUrl}/api/v1/network/fees`;
-        const res = await payEndpoint(url, { protocol, asset, maxSpend: '0.50', allowHosts, rpcUrl, horizonUrl });
+        const res = await payEndpoint(url, {
+          protocol,
+          asset,
+          maxSpend: maxSpendCeiling,
+          dailyLimit,
+          allowHosts,
+          allowMainnet,
+          rpcUrl,
+          horizonUrl,
+        });
         return textResult({
           protocolUsed: res.protocol || null,
           txHash: res.txHash || null,

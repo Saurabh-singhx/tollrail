@@ -3,7 +3,7 @@
 // Enforces --max-spend, --daily-limit, and --allow-host BEFORE signing anything.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   decodePaymentRequiredHeader,
   decodePaymentResponseHeader,
@@ -15,6 +15,7 @@ import {
   DEFAULT_HORIZON_URL,
   DEFAULT_RPC_URL,
   EXPERT_TX_BASE,
+  LOCAL_DIR,
   SPEND_LEDGER_FILE,
   STELLAR_TESTNET_CAIP2,
   TOKEN_DECIMALS,
@@ -24,6 +25,26 @@ import {
 } from './config.js';
 import { createMppAuthorization, decodeMppReceipt } from './mpp_bridge.js';
 import { assertSafeChallenge } from './wallet_guard.js';
+
+export const DEFAULT_IDEM_CACHE_FILE = join(LOCAL_DIR, 'idem-client-cache.json');
+
+function readIdemCache(filePath = DEFAULT_IDEM_CACHE_FILE) {
+  if (!existsSync(filePath)) return {};
+  try {
+    return JSON.parse(readFileSync(filePath, 'utf8')) || {};
+  } catch {
+    return {};
+  }
+}
+
+function saveIdemCacheEntry(key, entry, filePath = DEFAULT_IDEM_CACHE_FILE) {
+  if (!key) return;
+  const dir = dirname(filePath);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const cache = readIdemCache(filePath);
+  cache[String(key).trim()] = { ...entry, savedAt: new Date().toISOString() };
+  writeFileSync(filePath, JSON.stringify(cache, null, 2), { encoding: 'utf8', mode: 0o600 });
+}
 
 export function isHostAllowed(urlStr, allowHosts = []) {
   if (!allowHosts || allowHosts.length === 0) return true;
@@ -124,11 +145,75 @@ export async function payEndpoint(url, opts = {}) {
     rpcUrl = DEFAULT_RPC_URL,
     horizonUrl = DEFAULT_HORIZON_URL,
     ledgerFile = SPEND_LEDGER_FILE,
+    idempotencyCacheFile = DEFAULT_IDEM_CACHE_FILE,
     fetchImpl = fetch,
   } = opts;
 
   if (!isHostAllowed(url, allowHosts)) {
     throw new Error(`Host policy blocked: ${new URL(url).hostname} is not in --allow-host [${allowHosts.join(', ')}]`);
+  }
+
+  // If retrying a previously paid Idempotency-Key for this exact URL, resend the matching
+  // signed credential directly so the server returns the cached 200 without re-charging.
+  if (idempotencyKey && !dryRun) {
+    const cached = readIdemCache(idempotencyCacheFile)[String(idempotencyKey).trim()];
+    if (cached && cached.url === url && cached.headerName && cached.credential) {
+      if (cached.amountStroops && cached.assetCode) {
+        checkSpendPolicy({
+          amountAtomic: cached.amountStroops,
+          assetCode: cached.assetCode,
+          maxSpendDecimal: maxSpend,
+          dailyLimitDecimal: dailyLimit,
+          ledgerFile,
+        });
+      }
+      const replayRes = await fetchImpl(url, {
+        headers: {
+          Accept: 'application/json',
+          'Idempotency-Key': idempotencyKey,
+          [cached.headerName]: cached.credential,
+        },
+      });
+      if (replayRes.status === 409) {
+        const errBody = await replayRes.json().catch(() => null);
+        throw new Error(
+          `Idempotent retry blocked (HTTP 409): ${errBody?.error || errBody?.detail || 'conflict'} — refusing to sign a second payment`,
+        );
+      }
+      if (replayRes.ok) {
+        const isReplay = replayRes.headers.get('x-tollrail-idempotent-replay') === 'true';
+        const respHdr = replayRes.headers.get('payment-response') || replayRes.headers.get('PAYMENT-RESPONSE');
+        const receiptHdr = replayRes.headers.get('payment-receipt') || replayRes.headers.get('Payment-Receipt');
+        const settlement = respHdr ? decodePaymentResponseHeader(respHdr) : null;
+        const receipt = receiptHdr ? decodeMppReceipt(receiptHdr) : null;
+        const txHash = cached.txHash || settlement?.transaction || receipt?.reference || null;
+        // If first send never reached the server (!isReplay), this retry actually settled — record spend!
+        if (!isReplay && cached.assetCode && cached.amountStroops) {
+          recordSpend(cached.assetCode, cached.amountStroops, { filePath: ledgerFile });
+        }
+        if (txHash && !cached.txHash) {
+          saveIdemCacheEntry(idempotencyKey, { ...cached, txHash }, idempotencyCacheFile);
+        }
+        const data = await replayRes.json().catch(() => null);
+        return {
+          paid: true,
+          protocol: cached.protocol || 'x402-v2',
+          status: replayRes.status,
+          idempotentReplay: isReplay,
+          assetCode: cached.assetCode || null,
+          assetContract: cached.assetContract || null,
+          amountStroops: cached.amountStroops || null,
+          amountDecimal: cached.amountDecimal || null,
+          payer: cached.payer || null,
+          txHash,
+          explorerUrl: txHash ? `${EXPERT_TX_BASE}${txHash}` : null,
+          ...(cached.headerName === 'PAYMENT-SIGNATURE'
+            ? { paymentSigHeader: cached.credential, settlement }
+            : { authorizationHeader: cached.credential, receipt }),
+          data,
+        };
+      }
+    }
   }
 
   const reqHeaders = { Accept: 'application/json' };
@@ -211,6 +296,21 @@ export async function payEndpoint(url, opts = {}) {
       requestUrl: url,
     });
 
+    // Persist credential BEFORE sending so a lost HTTP response can recover via idempotent retry.
+    if (idempotencyKey) {
+      saveIdemCacheEntry(idempotencyKey, {
+        url,
+        headerName: 'Authorization',
+        credential: authorization,
+        protocol: chosenProto,
+        assetCode: mppAssetCode,
+        assetContract: mppMeta.assetContract || null,
+        amountStroops: mppAmountAtomic,
+        amountDecimal: stroopsToDecimal(mppAmountAtomic, TOKEN_DECIMALS),
+        payer: walletBundle.accounts.buyer.publicKey,
+      }, idempotencyCacheFile);
+    }
+
     const retryHeaders = {
       Accept: 'application/json',
       Authorization: authorization,
@@ -229,6 +329,20 @@ export async function payEndpoint(url, opts = {}) {
     if (!isReplay) recordSpend(mppAssetCode, mppAmountAtomic, { filePath: ledgerFile });
 
     const txHash = receipt?.reference || null;
+    if (idempotencyKey && txHash) {
+      saveIdemCacheEntry(idempotencyKey, {
+        url,
+        headerName: 'Authorization',
+        credential: authorization,
+        protocol: chosenProto,
+        assetCode: mppAssetCode,
+        assetContract: mppMeta.assetContract || null,
+        amountStroops: mppAmountAtomic,
+        amountDecimal: stroopsToDecimal(mppAmountAtomic, TOKEN_DECIMALS),
+        payer: walletBundle.accounts.buyer.publicKey,
+        txHash,
+      }, idempotencyCacheFile);
+    }
     return {
       paid: true,
       protocol: chosenProto,
@@ -285,6 +399,21 @@ export async function payEndpoint(url, opts = {}) {
   };
   const paymentSigHeader = encodePaymentSignatureHeader(paymentPayload);
 
+  // Persist credential BEFORE sending so a lost HTTP response can recover via idempotent retry.
+  if (idempotencyKey) {
+    saveIdemCacheEntry(idempotencyKey, {
+      url,
+      headerName: 'PAYMENT-SIGNATURE',
+      credential: paymentSigHeader,
+      protocol: 'x402-v2',
+      assetCode,
+      assetContract: chosen.asset,
+      amountStroops: chosen.amount,
+      amountDecimal,
+      payer: buyerSigner.address,
+    }, idempotencyCacheFile);
+  }
+
   const retryHeaders = {
     Accept: 'application/json',
     'PAYMENT-SIGNATURE': paymentSigHeader,
@@ -303,6 +432,20 @@ export async function payEndpoint(url, opts = {}) {
   if (!isReplay) recordSpend(assetCode, chosen.amount, { filePath: ledgerFile });
 
   const txHash = settlement?.transaction || null;
+  if (idempotencyKey && txHash) {
+    saveIdemCacheEntry(idempotencyKey, {
+      url,
+      headerName: 'PAYMENT-SIGNATURE',
+      credential: paymentSigHeader,
+      protocol: 'x402-v2',
+      assetCode,
+      assetContract: chosen.asset,
+      amountStroops: chosen.amount,
+      amountDecimal,
+      payer: buyerSigner.address,
+      txHash,
+    }, idempotencyCacheFile);
+  }
   return {
     paid: true,
     protocol: 'x402-v2',

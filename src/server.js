@@ -37,6 +37,7 @@ import {
   sendProblemJson,
 } from './config.js';
 import { payEndpoint } from './cli.js';
+import { CHANNEL_WASM_HASH, verifyChannelContractOnChain } from './channel.js';
 import { createIdempotencyStore } from './idempotency.js';
 import { createMppChannelGateway, createMppGateway, createPersistentMppStore, decodeMppReceipt, extractMppCredentialInfo } from './mpp_bridge.js';
 import { indexOnChainTransfers } from './onchain_indexer.js';
@@ -448,9 +449,35 @@ export async function createApiApp(opts = {}) {
             charged: false,
           });
         }
-        const chunkPrice = urlObj.searchParams.get('chunkPrice') || '0.01';
-        const commitmentPub = urlObj.searchParams.get('commitmentKey') || opts.channelCommitmentKey || wallets.accounts.buyer.publicKey;
-        const tokenAsset = mppAssetByContract.get(urlObj.searchParams.get('currency') || '') || defaultMppAsset;
+        // Server-side policy ONLY: strictly ignore client ?chunkPrice, ?currency, ?commitmentKey overrides.
+        const chunkPrice = String(opts.channelChunkPrice || process.env.TOLLRAIL_CHANNEL_CHUNK_PRICE || '0.01');
+        const minRefundWaitingPeriod = Number(
+          opts.minChannelRefundWaitingPeriod ?? process.env.TOLLRAIL_MIN_CHANNEL_WAIT_LEDGERS ?? 60,
+        );
+        const tokenAsset = defaultMppAsset;
+
+        // Always perform a single live getLedgerEntries check so newly initiated close_start / refunds
+        // (CloseEffectiveAtLedger) and low RefundWaitingPeriod can never slip past a stale cache.
+        let verifiedChannel;
+        try {
+          verifiedChannel = await verifyChannelContractOnChain(channelId, {
+            expectedWasmHash: CHANNEL_WASM_HASH,
+            expectedRecipient: merchantAddress,
+            expectedToken: tokenAsset.contractId,
+            minRefundWaitingPeriod,
+            rpcUrl,
+          });
+        } catch (verifyErr) {
+          return sendProblemJson(res, 403, {
+            title: 'Untrusted Payment Channel',
+            error: 'CHANNEL_VERIFICATION_FAILED',
+            detail: String(verifyErr?.message || verifyErr),
+            instance: path,
+            charged: false,
+          });
+        }
+
+        const commitmentPub = verifiedChannel.commitmentKey;
         const gw = await getChannelGateway(channelId, commitmentPub, tokenAsset.contractId);
 
         const headers = {};
@@ -462,6 +489,15 @@ export async function createApiApp(opts = {}) {
         });
 
         if (!chRes.ok) {
+          let detailMsg = 'Provide an @stellar/mpp/channel voucher or close credential in Authorization: Payment.';
+          if (req.headers.authorization && chRes.body) {
+            try {
+              const parsedErr = JSON.parse(chRes.body);
+              detailMsg = parsedErr.detail || parsedErr.error || detailMsg;
+            } catch {
+              detailMsg = String(chRes.body).slice(0, 300) || detailMsg;
+            }
+          }
           res.writeHead(402, {
             'Content-Type': 'application/problem+json; charset=utf-8',
             'Cache-Control': 'no-store',
@@ -471,7 +507,7 @@ export async function createApiApp(opts = {}) {
             type: 'https://tollrail.dev/problems/payment-required',
             title: 'Payment Required',
             status: 402,
-            detail: 'Provide an @stellar/mpp/channel voucher or close credential in Authorization: Payment.',
+            detail: detailMsg,
             instance: path,
             error: 'Payment Required',
             channel: channelId,
@@ -536,7 +572,7 @@ export async function createApiApp(opts = {}) {
         const credentialRaw = hasMppAuth ? authHeader : (typeof x402Header === 'string' ? x402Header : null);
         const idempotencyKey = req.headers['idempotency-key'] ? String(req.headers['idempotency-key']) : null;
 
-        // Idempotency & cross-request replay guard (BEFORE touching Soroban RPC or Facilitator)
+        // Idempotency & cross-request replay guard (BEFORE touching Soroban RPC, Facilitator, or upstream)
         if (credentialRaw || idempotencyKey) {
           const check = idempotencyStore.check({
             method: req.method,
@@ -551,6 +587,24 @@ export async function createApiApp(opts = {}) {
             });
             res.end(check.record.body);
             return;
+          }
+          if (check.action === 'missing_credential') {
+            return sendProblemJson(res, 402, {
+              title: 'Payment Credential Required',
+              instance: path,
+              error: 'CREDENTIAL_REQUIRED',
+              detail: check.reason,
+              charged: false,
+            });
+          }
+          if (check.action === 'in_flight') {
+            return sendProblemJson(res, 409, {
+              title: 'Request Already In Flight',
+              instance: path,
+              error: 'IDEMPOTENCY_IN_FLIGHT',
+              detail: check.reason,
+              charged: false,
+            }, { 'Retry-After': '2' });
           }
           if (check.action === 'conflict_replay') {
             return sendProblemJson(res, 409, {
@@ -652,198 +706,230 @@ export async function createApiApp(opts = {}) {
           return;
         }
 
-        // ---- Compute live upstream / Stellar data BEFORE settling (never charge on error!) ----
-        let fulfilled;
-        try {
-          fulfilled = await fulfillRoute(meta, urlObj, req.headers);
-        } catch (dataErr) {
-          const status = dataErr?.statusCode || 502;
-          return sendProblemJson(res, status, { error: String(dataErr?.message || dataErr), instance: path, charged: false });
+        // Reserve Idempotency-Key synchronously while async verify/fetch/settle runs (blocks parallel double-charge)
+        if (idempotencyKey) {
+          const resv = idempotencyStore.reserve(idempotencyKey);
+          if (!resv.ok) {
+            return sendProblemJson(res, 409, {
+              title: 'Request Already In Flight',
+              instance: path,
+              error: 'IDEMPOTENCY_IN_FLIGHT',
+              detail: resv.reason,
+              charged: false,
+            }, { 'Retry-After': '2' });
+          }
         }
 
-        // ---- Route A: MPP (Authorization: Payment ...) ----
-        if (hasMppAuth) {
-          const credInfo = extractMppCredentialInfo(authHeader);
-          if (!credInfo.validShape) {
-            return sendProblemJson(res, 400, {
-              error: 'Malformed MPP Authorization: Payment credential',
-              instance: path,
-              charged: false,
-            });
-          }
-          const t0 = Date.now();
-          const mode = credInfo.mode;
-          const credAssetObj = credInfo.currency ? mppAssetByContract.get(credInfo.currency) : null;
-          if (credInfo.currency && !credAssetObj) {
-            return sendProblemJson(res, 400, {
-              error: `Unsupported MPP credential asset contract: ${credInfo.currency}`,
-              instance: path,
-              supportedAssets: mppSupportedAssetCodes,
-              charged: false,
-            });
-          }
-          const settleAsset = credAssetObj || selectedMppAsset;
-          const settleGateway = mppGateways.get(settleAsset.code).gateway;
-          const mppAmount = String(meta.pricing[settleAsset.code] || meta.pricing.XLM || '0.05');
-          const webReq = new Request(urlObj.toString(), {
-            method: req.method,
-            headers: { Authorization: authHeader },
-          });
+        try {
+          // ---- Route A: MPP (Authorization: Payment ...) ----
+          // Pre-fetch credential shape & asset validation before hitting upstream.
+          // Note: @stellar/mpp/charge/server combines final cryptographic verify+settle in one handler.
+          if (hasMppAuth) {
+            const credInfo = extractMppCredentialInfo(authHeader);
+            if (!credInfo.validShape) {
+              return sendProblemJson(res, 400, {
+                error: 'Malformed MPP Authorization: Payment credential',
+                instance: path,
+                charged: false,
+              });
+            }
+            const credAssetObj = credInfo.currency ? mppAssetByContract.get(credInfo.currency) : null;
+            if (credInfo.currency && !credAssetObj) {
+              return sendProblemJson(res, 400, {
+                error: `Unsupported MPP credential asset contract: ${credInfo.currency}`,
+                instance: path,
+                supportedAssets: mppSupportedAssetCodes,
+                charged: false,
+              });
+            }
 
-          let mppRes;
-          try {
-            mppRes = await settleGateway.verifyAndSettle(webReq, {
-              amountDecimal: mppAmount,
-              description: `Tollrail ${meta.routeKey}`,
-              externalId: idempotencyKey || undefined,
-              mode,
-            });
-          } catch (mppErr) {
-            return sendJson(res, 402, {
-              error: `MPP verification failed: ${String(mppErr?.message || mppErr)}`,
-              charged: false,
-            });
-          }
-          const latencyMs = Date.now() - t0;
+            let fulfilled;
+            try {
+              fulfilled = await fulfillRoute(meta, urlObj, req.headers);
+            } catch (dataErr) {
+              const status = dataErr?.statusCode || 502;
+              return sendProblemJson(res, status, { error: String(dataErr?.message || dataErr), instance: path, charged: false });
+            }
 
-          if (!mppRes.ok) {
-            res.writeHead(mppRes.status || 402, {
-              'Content-Type': 'application/json; charset=utf-8',
+            const t0 = Date.now();
+            const mode = credInfo.mode;
+            const settleAsset = credAssetObj || selectedMppAsset;
+            const settleGateway = mppGateways.get(settleAsset.code).gateway;
+            const mppAmount = String(meta.pricing[settleAsset.code] || meta.pricing.XLM || '0.05');
+            const webReq = new Request(urlObj.toString(), {
+              method: req.method,
+              headers: { Authorization: authHeader },
+            });
+
+            let mppRes;
+            try {
+              mppRes = await settleGateway.verifyAndSettle(webReq, {
+                amountDecimal: mppAmount,
+                description: `Tollrail ${meta.routeKey}`,
+                externalId: idempotencyKey || undefined,
+                mode,
+              });
+            } catch (mppErr) {
+              return sendProblemJson(res, 402, {
+                error: `MPP verification failed: ${String(mppErr?.message || mppErr)}`,
+                instance: path,
+                charged: false,
+              });
+            }
+            const latencyMs = Date.now() - t0;
+
+            if (!mppRes.ok) {
+              res.writeHead(mppRes.status || 402, {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'no-store',
+                ...(mppRes.wwwAuthenticate ? { 'WWW-Authenticate': mppRes.wwwAuthenticate } : {}),
+              });
+              res.end(mppRes.body || JSON.stringify({ error: 'MPP payment verification failed' }));
+              return;
+            }
+
+            const receipt = decodeMppReceipt(mppRes.receiptHeader);
+            const txHash = receipt?.reference || null;
+            let ledger = null;
+            let feeStroops = null;
+            let payer = null;
+            if (txHash && /^[0-9a-fA-F]{64}$/.test(txHash)) {
+              try {
+                const onChain = await verifyTransactionOnChain(txHash, { rpcUrl, horizonUrl });
+                ledger = onChain.ledger;
+                feeStroops = onChain.feeChargedStroops;
+                payer = mode === 'push' ? onChain.sourceAccount : null;
+              } catch {
+                // Non-fatal
+              }
+            }
+
+            const protoTag = mode === 'push' ? 'mpp-push' : 'mpp-pull';
+            appendSettlement(
+              {
+                protocol: protoTag,
+                txHash,
+                network: STELLAR_TESTNET_CAIP2,
+                ledger,
+                assetCode: settleAsset.code,
+                assetContract: settleAsset.contractId,
+                amountStroops: decimalToStroops(mppAmount, settleAsset.decimals),
+                feeStroops,
+                payer,
+                payee: merchantAddress,
+                route: meta.routeKey,
+                latencyMs,
+                idempotencyKey,
+              },
+              settlementsFile,
+            );
+
+            const outHeaders = {
+              'Content-Type': fulfilled.contentType,
               'Cache-Control': 'no-store',
-              ...(mppRes.wwwAuthenticate ? { 'WWW-Authenticate': mppRes.wwwAuthenticate } : {}),
+              'X-Tollrail-Protocol': protoTag,
+              ...(mppRes.receiptHeader ? { 'Payment-Receipt': mppRes.receiptHeader } : {}),
+            };
+            idempotencyStore.save({
+              method: req.method,
+              path: `${urlObj.pathname}${urlObj.search}`,
+              idempotencyKey,
+              credentialRaw,
+              status: 200,
+              headers: outHeaders,
+              body: fulfilled.body,
+              txHash,
             });
-            res.end(mppRes.body || JSON.stringify({ error: 'MPP payment verification failed' }));
+            res.writeHead(200, outHeaders);
+            res.end(fulfilled.body);
             return;
           }
 
-          const receipt = decodeMppReceipt(mppRes.receiptHeader);
-          const txHash = receipt?.reference || null;
-          let ledger = null;
-          let feeStroops = null;
-          let payer = null;
-          if (txHash && /^[0-9a-fA-F]{64}$/.test(txHash)) {
-            try {
-              const onChain = await verifyTransactionOnChain(txHash, { rpcUrl, horizonUrl });
-              ledger = onChain.ledger;
-              feeStroops = onChain.feeChargedStroops;
-              payer = mode === 'push' ? onChain.sourceAccount : null;
-            } catch {
-              // Non-fatal
-            }
-          }
-
-          const protoTag = mode === 'push' ? 'mpp-push' : 'mpp-pull';
-          appendSettlement(
-            {
-              protocol: protoTag,
-              txHash,
-              network: STELLAR_TESTNET_CAIP2,
-              ledger,
-              assetCode: settleAsset.code,
-              assetContract: settleAsset.contractId,
-              amountStroops: decimalToStroops(mppAmount, settleAsset.decimals),
-              feeStroops,
-              payer,
-              payee: merchantAddress,
-              route: meta.routeKey,
-              latencyMs,
-              idempotencyKey,
-            },
-            settlementsFile,
-          );
-
-          const outHeaders = {
-            'Content-Type': fulfilled.contentType,
-            'Cache-Control': 'no-store',
-            'X-Tollrail-Protocol': protoTag,
-            ...(mppRes.receiptHeader ? { 'Payment-Receipt': mppRes.receiptHeader } : {}),
-          };
-          idempotencyStore.save({
-            method: req.method,
-            path: `${urlObj.pathname}${urlObj.search}`,
-            idempotencyKey,
-            credentialRaw,
-            status: 200,
-            headers: outHeaders,
-            body: fulfilled.body,
-            txHash,
-          });
-          res.writeHead(200, outHeaders);
-          res.end(fulfilled.body);
-          return;
-        }
-
-        // ---- Route B: x402 v2 (PAYMENT-SIGNATURE ...) ----
-        let processResult;
-        try {
-          processResult = await httpServer.processHTTPRequest({
-            adapter,
-            path,
-            method: req.method,
-            paymentHeader: x402Header,
-          });
-        } catch (x402Err) {
-          return sendProblemJson(res, 400, {
-            error: `Malformed x402 PAYMENT-SIGNATURE header: ${String(x402Err?.message || x402Err)}`,
-            instance: path,
-            charged: false,
-          });
-        }
-        if (processResult.type === 'payment-error') {
-          const { status, headers, body } = processResult.response;
-          res.writeHead(status, headers);
-          res.end(typeof body === 'string' ? body : JSON.stringify(body));
-          return;
-        }
-
-        if (processResult.type === 'payment-verified') {
-          const settleResult = await httpServer.processSettlement(
-            processResult.paymentPayload,
-            processResult.paymentRequirements,
-            processResult.declaredExtensions,
-          );
-          if (!settleResult.success) {
-            return sendJson(res, 402, {
-              error: 'Settlement failed',
-              reason: settleResult.errorReason || 'unknown',
+          // ---- Route B: x402 v2 — strict VERIFY -> FETCH -> SETTLE ----
+          let processResult;
+          try {
+            processResult = await httpServer.processHTTPRequest({
+              adapter,
+              path,
+              method: req.method,
+              paymentHeader: x402Header,
+            });
+          } catch (x402Err) {
+            return sendProblemJson(res, 400, {
+              error: `Malformed x402 PAYMENT-SIGNATURE header: ${String(x402Err?.message || x402Err)}`,
+              instance: path,
+              charged: false,
             });
           }
-
-          let txHash = null;
-          const respHdr = settleResult.headers?.['PAYMENT-RESPONSE'] || settleResult.headers?.['payment-response'];
-          if (respHdr) {
-            try {
-              const decodedResp = JSON.parse(Buffer.from(respHdr, 'base64').toString('utf8'));
-              txHash = decodedResp?.transaction || null;
-            } catch {
-              txHash = null;
-            }
+          if (processResult.type === 'payment-error') {
+            const { status, headers, body } = processResult.response;
+            res.writeHead(status, headers);
+            res.end(typeof body === 'string' ? body : JSON.stringify(body));
+            return;
           }
 
-          const outHeaders = {
-            'Content-Type': fulfilled.contentType,
-            'Cache-Control': 'no-store',
-            'X-Tollrail-Protocol': 'x402-v2',
-            ...settleResult.headers,
-          };
-          idempotencyStore.save({
-            method: req.method,
-            path: `${urlObj.pathname}${urlObj.search}`,
-            idempotencyKey,
-            credentialRaw,
-            status: 200,
-            headers: outHeaders,
-            body: fulfilled.body,
-            txHash,
-          });
-          res.writeHead(200, outHeaders);
+          // Payment is cryptographically verified BEFORE touching upstream!
+          let fulfilled;
+          try {
+            fulfilled = await fulfillRoute(meta, urlObj, req.headers);
+          } catch (dataErr) {
+            const status = dataErr?.statusCode || 502;
+            return sendProblemJson(res, status, { error: String(dataErr?.message || dataErr), instance: path, charged: false });
+          }
+
+          if (processResult.type === 'payment-verified') {
+            const settleResult = await httpServer.processSettlement(
+              processResult.paymentPayload,
+              processResult.paymentRequirements,
+              processResult.declaredExtensions,
+            );
+            if (!settleResult.success) {
+              return sendProblemJson(res, 402, {
+                error: 'Settlement failed',
+                reason: settleResult.errorReason || 'unknown',
+                instance: path,
+                charged: false,
+              });
+            }
+
+            let txHash = null;
+            const respHdr = settleResult.headers?.['PAYMENT-RESPONSE'] || settleResult.headers?.['payment-response'];
+            if (respHdr) {
+              try {
+                const decodedResp = JSON.parse(Buffer.from(respHdr, 'base64').toString('utf8'));
+                txHash = decodedResp?.transaction || null;
+              } catch {
+                txHash = null;
+              }
+            }
+
+            const outHeaders = {
+              'Content-Type': fulfilled.contentType,
+              'Cache-Control': 'no-store',
+              'X-Tollrail-Protocol': 'x402-v2',
+              ...settleResult.headers,
+            };
+            idempotencyStore.save({
+              method: req.method,
+              path: `${urlObj.pathname}${urlObj.search}`,
+              idempotencyKey,
+              credentialRaw,
+              status: 200,
+              headers: outHeaders,
+              body: fulfilled.body,
+              txHash,
+            });
+            res.writeHead(200, outHeaders);
+            res.end(fulfilled.body);
+            return;
+          }
+
+          res.writeHead(200, { 'Content-Type': fulfilled.contentType });
           res.end(fulfilled.body);
           return;
+        } finally {
+          if (idempotencyKey) idempotencyStore.release(idempotencyKey);
         }
-
-        res.writeHead(200, { 'Content-Type': fulfilled.contentType });
-        res.end(fulfilled.body);
-        return;
       }
 
       // ---- Static Dashboard UI ----

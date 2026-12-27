@@ -20,6 +20,7 @@ export function createIdempotencyStore(filePath = IDEMPOTENCY_FILE) {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 
   let state = { byKey: {}, byCredential: {}, stats: { idempotentReplays: 0, blockedReplays: 0, keyConflicts: 0 } };
+  const inFlightKeys = new Set();
   if (existsSync(filePath)) {
     try {
       const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
@@ -70,7 +71,14 @@ export function createIdempotencyStore(filePath = IDEMPOTENCY_FILE) {
             reason: 'Idempotency-Key was already fulfilled for a different route or query',
           };
         }
-        if (!credFp || saved.credentialFingerprint === credFp) {
+        // Fail closed: NEVER return cached paid response without a matching payment credential.
+        if (!credFp) {
+          return {
+            action: 'missing_credential',
+            reason: 'Matching payment credential is required to replay an Idempotency-Key response',
+          };
+        }
+        if (saved.credentialFingerprint === credFp) {
           state.stats.idempotentReplays += 1;
           persist();
           return { action: 'replay_cached', record: saved };
@@ -80,6 +88,15 @@ export function createIdempotencyStore(filePath = IDEMPOTENCY_FILE) {
         return {
           action: 'conflict_key',
           reason: 'Idempotency-Key was already fulfilled with a different payment credential',
+        };
+      }
+
+      if (rawKey && inFlightKeys.has(rawKey)) {
+        state.stats.keyConflicts += 1;
+        persist();
+        return {
+          action: 'in_flight',
+          reason: 'An identical request with this Idempotency-Key is currently settling; retry shortly',
         };
       }
 
@@ -102,6 +119,23 @@ export function createIdempotencyStore(filePath = IDEMPOTENCY_FILE) {
       return { action: 'proceed' };
     },
 
+    reserve(idempotencyKey) {
+      const rawKey = normalizeIdemKey(idempotencyKey);
+      if (!rawKey) return { ok: true, reservedKey: null };
+      if (inFlightKeys.has(rawKey)) {
+        state.stats.keyConflicts += 1;
+        persist();
+        return { ok: false, action: 'in_flight', reason: 'Idempotency-Key is already in flight' };
+      }
+      inFlightKeys.add(rawKey);
+      return { ok: true, reservedKey: rawKey };
+    },
+
+    release(idempotencyKey) {
+      const rawKey = normalizeIdemKey(idempotencyKey);
+      if (rawKey) inFlightKeys.delete(rawKey);
+    },
+
     save({ method, path, idempotencyKey, credentialRaw, status, headers, body, txHash }) {
       const credFp = credentialRaw ? fingerprintCredential(credentialRaw) : null;
       const rawKey = normalizeIdemKey(idempotencyKey);
@@ -116,7 +150,10 @@ export function createIdempotencyStore(filePath = IDEMPOTENCY_FILE) {
         routeKey,
         savedAt: new Date().toISOString(),
       };
-      if (rawKey) state.byKey[rawKey] = record;
+      if (rawKey) {
+        state.byKey[rawKey] = record;
+        inFlightKeys.delete(rawKey);
+      }
       if (credFp) {
         state.byCredential[credFp] = { idempotencyKey: rawKey, routeKey, txHash: txHash ?? null, savedAt: record.savedAt };
       }

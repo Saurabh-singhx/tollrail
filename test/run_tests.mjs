@@ -1,4 +1,4 @@
-// Tollrail Phase 3 Hardened Test Suite (44 unit, security, adversarial, plugin, RFC 9457, wallet guard, MCP v2, MPP channel, getEvents, Playground & LIVE Stellar Testnet E2E tests).
+// Tollrail Phase 4 Hardened Test Suite (51 unit, security, adversarial, plugin, RFC 9457, wallet guard, MCP v2, MPP channel, getEvents, Playground & LIVE Stellar Testnet E2E tests).
 // Covers: x402 v2 (EURC SAC + Native XLM SAC), MPP Pull (fee-sponsored), MPP Push (client-broadcast hash),
 // Reverse Proxy + SSRF guard + upstream 5xx protection, Idempotency-Key caching, Replay 409,
 // Protocol 30 CAP-84 W-muxed contract decoding, official MCP v2 stdio server (5 tools),
@@ -58,7 +58,10 @@ function listenRandom(server) {
   });
 }
 function closeServer(server) {
-  return new Promise((resolve) => server.close(() => resolve()));
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections?.();
+  });
 }
 
 const tmpDir = mkdtempSync(join(tmpdir(), 'tollrail-test-'));
@@ -286,8 +289,17 @@ try {
   const idempotencyFile = join(tmpDir, 'live-idempotency.json');
   const spendLedgerFile = join(tmpDir, 'live-spend.json');
 
-  // Local test upstream service for Reverse Proxy E2E (1 healthy route + 1 simulated 500 route)
+  // Local test upstream service for Reverse Proxy E2E (1 healthy route + 1 slow route + 1 simulated 500 route)
+  let upstreamHits = 0;
   const upstreamServer = http.createServer((req, res) => {
+    upstreamHits += 1;
+    if (req.url?.startsWith('/slow')) {
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ service: 'mock-upstream-slow', ok: true }));
+      }, 350);
+      return;
+    }
     if (req.url?.startsWith('/boom')) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'simulated upstream outage' }));
@@ -617,7 +629,7 @@ try {
           },
         });
         const payload = JSON.parse(call.result.content[0].text);
-        assert.equal(payload.paid, true);
+        assert.equal(payload.paid, true, `MCP live pay failed: ${JSON.stringify(payload)}`);
         assert.equal(payload.protocolUsed, 'x402-v2');
         assert.equal(payload.assetCode, 'EURC');
         assert.ok(/^[0-9a-f]{64}$/i.test(payload.txHash), `Expected 64-hex txHash, got ${payload.txHash}`);
@@ -893,37 +905,43 @@ try {
         env: { ...process.env, API_PORT: '4120', FACILITATOR_PORT: '4121' },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      let out = '';
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (d) => { out += d; });
+      try {
+        let out = '';
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (d) => { out += d; });
 
-      let ready = false;
-      for (let i = 0; i < 40; i++) {
-        await new Promise((r) => setTimeout(r, 250));
-        try {
-          const r = await fetch('http://127.0.0.1:4120/health');
-          if (r.ok) {
-            ready = true;
-            break;
+        let ready = false;
+        for (let i = 0; i < 40; i++) {
+          await new Promise((r) => setTimeout(r, 250));
+          try {
+            const r = await fetch('http://127.0.0.1:4120/health');
+            if (r.ok) {
+              ready = true;
+              break;
+            }
+          } catch {
+            // Wait until bound
           }
-        } catch {
-          // Wait until bound
+        }
+        assert.equal(ready, true, `Demo --keep-alive failed to bind: ${out.slice(0, 200)}`);
+
+        const exitCode = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            child.kill('SIGKILL');
+            reject(new Error('Process did not exit cleanly within 5s after SIGTERM'));
+          }, 5000);
+          child.once('exit', (code) => {
+            clearTimeout(timer);
+            resolve(code);
+          });
+          child.kill('SIGTERM');
+        });
+        assert.equal(exitCode, 0, `Expected exit code 0 on SIGTERM, got ${exitCode}`);
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL');
         }
       }
-      assert.equal(ready, true, `Demo --keep-alive failed to bind: ${out.slice(0, 200)}`);
-
-      const exitCode = await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          child.kill('SIGKILL');
-          reject(new Error('Process did not exit cleanly within 5s after SIGTERM'));
-        }, 5000);
-        child.once('exit', (code) => {
-          clearTimeout(timer);
-          resolve(code);
-        });
-        child.kill('SIGTERM');
-      });
-      assert.equal(exitCode, 0, `Expected exit code 0 on SIGTERM, got ${exitCode}`);
     });
 
     await test('plugin 38: Stellar CLI plugin bin/stellar-pay.js --help and --dry-run work cleanly', async () => {
@@ -1016,7 +1034,7 @@ try {
       // 3 off-chain metered voucher chunks (cumulative: 0.01 -> 0.02 -> 0.03 XLM, zero on-chain tx per chunk!)
       for (let chunk = 1; chunk <= 3; chunk++) {
         const chalRes = await fetch(streamUrl);
-        assert.equal(chalRes.status, 402);
+        assert.equal(chalRes.status, 402, `Chunk ${chunk} challenge expected 402, got ${chalRes.status}: ${chalRes.status === 402 ? '' : await chalRes.clone().text()}`);
         const wwwAuth = chalRes.headers.get('www-authenticate');
         assert.ok(wwwAuth);
         const cum = decimalToStroops((0.01 * chunk).toFixed(2));
@@ -1036,7 +1054,7 @@ try {
 
       // Close on-chain with final cumulative voucher (0.04 XLM)
       const closeChalRes = await fetch(streamUrl);
-      assert.equal(closeChalRes.status, 402);
+      assert.equal(closeChalRes.status, 402, `Close challenge expected 402, got ${closeChalRes.status}: ${closeChalRes.status === 402 ? '' : await closeChalRes.clone().text()}`);
       const { authorization: closeAuth } = await createMppChannelCredential({
         wwwAuthenticate: closeChalRes.headers.get('www-authenticate'),
         commitmentSecret: wallets.accounts.buyer.secretKey,
@@ -1061,6 +1079,400 @@ try {
         closeLedger: vc.ledger,
         closeFeeStroops: vc.feeChargedStroops,
       };
+    });
+
+    await test('sec 42: Idempotency-Key with NO credential returns 402 (never cached 200)', async () => {
+      const noCred = await fetch(`${apiUrl}/api/v1/network/fees`, {
+        headers: { 'Idempotency-Key': 'e2e-x402-eurc-1' },
+      });
+      assert.equal(noCred.status, 402, `Expected 402 without credential, got ${noCred.status}`);
+      const json = await noCred.json();
+      assert.equal(json.error, 'CREDENTIAL_REQUIRED');
+      assert.equal(json.charged, false);
+
+      const diffCred = await fetch(`${apiUrl}/api/v1/network/fees`, {
+        headers: { 'Idempotency-Key': 'e2e-x402-eurc-1', 'PAYMENT-SIGNATURE': 'OTHER_CRED' },
+      });
+      assert.equal(diffCred.status, 409);
+      const diffJson = await diffCred.json();
+      assert.equal(diffJson.error, 'IDEMPOTENCY_KEY_CONFLICT');
+    });
+
+    await test('sec 43: HTTP in-flight Idempotency-Key lock returns 409 and releases on failed upstream (502)', async () => {
+      // (a) Store unit lock semantics
+      const store = createIdempotencyStore(join(tmpDir, 'idem-race.json'));
+      assert.equal(store.reserve('race-key-1').ok, true);
+      const r2 = store.reserve('race-key-1');
+      assert.equal(r2.ok, false);
+      assert.equal(r2.action, 'in_flight');
+      store.release('race-key-1');
+      assert.equal(store.reserve('race-key-1').ok, true);
+
+      // (b) Parallel HTTP requests with same Idempotency-Key against slow MPP route (triggers lock during verify/fetch)
+      const [pA, pB] = await Promise.all([
+        fetch(`${apiUrl}/proxy/demo/slow`, {
+          headers: { Authorization: 'Payment INVALID_A', 'Idempotency-Key': 'http-race-key-1' },
+        }),
+        new Promise((r) => setTimeout(r, 15)).then(() => fetch(`${apiUrl}/proxy/demo/slow`, {
+          headers: { Authorization: 'Payment INVALID_B', 'Idempotency-Key': 'http-race-key-1' },
+        })),
+      ]);
+      const statuses = [pA.status, pB.status].sort((a, b) => a - b);
+      // Either fast malformed rejects (400) before holding lock OR parallel collision returns 409 IDEMPOTENCY_IN_FLIGHT.
+      // Check genuine parallel lock with valid base64url JSON credential shape hitting /proxy/demo/slow (350ms):
+      const validShapeCred = `Payment ${Buffer.from(JSON.stringify({ payload: { type: 'transaction', transaction: 'AAAA' } })).toString('base64url')}`;
+      const [s1, s2] = await Promise.all([
+        fetch(`${apiUrl}/proxy/demo/slow`, { headers: { Authorization: validShapeCred, 'Idempotency-Key': 'http-inflight-real-1' } }),
+        new Promise((r) => setTimeout(r, 40)).then(() => fetch(`${apiUrl}/proxy/demo/slow`, {
+          headers: { Authorization: validShapeCred, 'Idempotency-Key': 'http-inflight-real-1' },
+        })),
+      ]);
+      assert.ok(s1.status === 409 || s2.status === 409, `Expected one concurrent request to get 409 IDEMPOTENCY_IN_FLIGHT, got ${s1.status}, ${s2.status} (shape=${statuses})`);
+      const conflictResp = s1.status === 409 ? s1 : s2;
+      const cJson = await conflictResp.json();
+      assert.equal(cJson.error, 'IDEMPOTENCY_IN_FLIGHT');
+
+      // (c) Failed upstream (502 on /proxy/demo/boom) releases the lock so subsequent retry is NOT stuck in 409
+      const boom1 = await fetch(`${apiUrl}/proxy/demo/boom`, {
+        headers: { Authorization: validShapeCred, 'Idempotency-Key': 'http-boom-release-1' },
+      });
+      assert.equal(boom1.status, 502);
+      const boom2 = await fetch(`${apiUrl}/proxy/demo/boom`, {
+        headers: { Authorization: validShapeCred, 'Idempotency-Key': 'http-boom-release-1' },
+      });
+      assert.equal(boom2.status, 502, `Expected lock released after 502 (not stuck in 409), got ${boom2.status}`);
+    });
+
+    await test('sec 44: Reverse proxy blocks 3xx redirect (redirect: manual SSRF lock)', async () => {
+      let secretHit = false;
+      const secretSrv = http.createServer((req, res) => { secretHit = true; res.writeHead(200); res.end('SECRET'); });
+      await new Promise((r) => secretSrv.listen(0, '127.0.0.1', r));
+      const secretPort = secretSrv.address().port;
+      const redirSrv = http.createServer((req, res) => {
+        res.writeHead(302, { Location: `http://127.0.0.1:${secretPort}/secret` });
+        res.end();
+      });
+      await new Promise((r) => redirSrv.listen(0, '127.0.0.1', r));
+      const redirPort = redirSrv.address().port;
+      try {
+        const { forwardToUpstream } = await import('../src/proxy.js');
+        await assert.rejects(
+          () => forwardToUpstream(
+            { pathPrefix: '/proxy/r', upstreamUrl: `http://127.0.0.1:${redirPort}`, stripPrefix: true },
+            new URL('http://127.0.0.1:4020/proxy/r/jump'),
+            { allowedUpstreamHosts: ['127.0.0.1'] },
+          ),
+          /redirect blocked by SSRF guard/i,
+        );
+        assert.equal(secretHit, false, 'Redirect target must never be contacted');
+      } finally {
+        await new Promise((r) => redirSrv.close(r));
+        await new Promise((r) => secretSrv.close(r));
+      }
+    });
+
+    await test('sec 45: Junk payment headers trigger ZERO upstream proxy requests (Verify -> Fetch -> Settle)', async () => {
+      const before = upstreamHits;
+      const junkX402 = await fetch(`${apiUrl}/proxy/demo/should-not-hit`, {
+        headers: { 'PAYMENT-SIGNATURE': 'NOT_VALID_BASE64!!!' },
+      });
+      assert.ok(junkX402.status === 400 || junkX402.status === 402);
+      const junkMpp = await fetch(`${apiUrl}/proxy/demo/should-not-hit`, {
+        headers: { Authorization: 'Payment %%%NOT_JSON%%%' },
+      });
+      assert.ok(junkMpp.status === 400 || junkMpp.status === 402);
+      assert.equal(upstreamHits, before, `Upstream should NOT be hit on junk headers (hits jumped ${before} -> ${upstreamHits})`);
+    });
+
+    await test('sec 46: MCP v2 enforces server-side maxSpend ceiling & fails closed on whitespace TOLLRAIL_ALLOW_HOSTS', async () => {
+      const child = spawn(process.execPath, [join(PROJECT_ROOT, 'bin/tollrail-mcp.js')], {
+        env: { ...process.env, TOLLRAIL_API_URL: apiUrl, TOLLRAIL_ALLOW_HOSTS: ' ,  , ', TOLLRAIL_MCP_MAX_SPEND: '0.50' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let stdoutBuf = '';
+      const pending = new Map();
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => {
+        stdoutBuf += chunk;
+        let idx;
+        while ((idx = stdoutBuf.indexOf('\n')) !== -1) {
+          const line = stdoutBuf.slice(0, idx).trim();
+          stdoutBuf = stdoutBuf.slice(idx + 1);
+          if (!line) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (msg.id !== undefined && pending.has(msg.id)) {
+              const { resolve, timer } = pending.get(msg.id);
+              clearTimeout(timer);
+              pending.delete(msg.id);
+              resolve(msg);
+            }
+          } catch {
+            // Ignored
+          }
+        }
+      });
+      const sendRpc = (id, method, params = {}) => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { pending.delete(id); reject(new Error(`timeout ${method}`)); }, 15_000);
+        pending.set(id, { resolve, timer });
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      });
+      try {
+        await sendRpc(1, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'sec46', version: '1.0' } });
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+
+        const overCap = await sendRpc(2, 'tools/call', {
+          name: 'tollrail_pay_and_fetch',
+          arguments: { url: `${apiUrl}/api/v1/network/fees`, maxSpend: '1.50' },
+        });
+        assert.equal(overCap.result?.isError, true);
+        assert.match(overCap.result?.content?.[0]?.text || '', /exceeds server ceiling/i);
+
+        const extHost = await sendRpc(3, 'tools/call', {
+          name: 'tollrail_inspect_402',
+          arguments: { url: 'https://external.example/api' },
+        });
+        assert.equal(extHost.result?.isError, true);
+        assert.match(extHost.result?.content?.[0]?.text || '', /Host policy blocked/i);
+      } finally {
+        child.kill('SIGTERM');
+      }
+    });
+
+    await test('sec 47: Stream route pins price/currency, ignores commitmentKey override & rejects wrong WASM/recipient (403)', async () => {
+      // (a) Wrong-WASM contract (EURC SAC) -> 403 CHANNEL_VERIFICATION_FAILED
+      const badWasm = await fetch(
+        `${apiUrl}/api/v1/stream/ledgers?channel=${wallets.assets.EURC.contractId}&chunkPrice=0.0000001&currency=CBAD`,
+      );
+      assert.equal(badWasm.status, 403);
+      const badWasmJson = await badWasm.json();
+      assert.equal(badWasmJson.error, 'CHANNEL_VERIFICATION_FAILED');
+      assert.equal(badWasmJson.charged, false);
+
+      // (b) Correct-WASM + right-token channel with WRONG recipient (facilitator instead of merchant) -> 403
+      const wrongRecipCh = await deployPaymentChannel({
+        buyerSecret: wallets.accounts.buyer.secretKey,
+        merchantPublicKey: wallets.accounts.facilitator.publicKey,
+        tokenContractId: NATIVE_XLM_SAC,
+        depositDecimal: '0.05',
+        refundWaitingPeriod: 100,
+      });
+      const badRecipRes = await fetch(`${apiUrl}/api/v1/stream/ledgers?channel=${wrongRecipCh.channelId}`);
+      assert.equal(badRecipRes.status, 403);
+      const badRecipJson = await badRecipRes.json();
+      assert.equal(badRecipJson.error, 'CHANNEL_VERIFICATION_FAILED');
+      assert.match(badRecipJson.detail || '', /recipient mismatch/i);
+
+      // (c) Fresh OPEN valid channel: pins chunkPrice=0.01 & XLM even if client tries query overrides,
+      // AND (d) supplied ?commitmentKey=<attacker> override MUST be ignored so attacker-signed voucher
+      // fails signature check against server-pinned buyer key (NOT "channel closed").
+      const openCh = await deployPaymentChannel({
+        buyerSecret: wallets.accounts.buyer.secretKey,
+        merchantPublicKey: wallets.accounts.merchant.publicKey,
+        tokenContractId: NATIVE_XLM_SAC,
+        depositDecimal: '0.05',
+        refundWaitingPeriod: 100,
+      });
+      const pinned = await fetch(
+        `${apiUrl}/api/v1/stream/ledgers?channel=${openCh.channelId}&chunkPrice=0.0000001&currency=CBAD`,
+      );
+      assert.equal(pinned.status, 402);
+      const pinnedJson = await pinned.json();
+      assert.equal(pinnedJson.chunkPrice, '0.01');
+      assert.equal(pinnedJson.assetCode, 'XLM');
+
+      const { Keypair } = await import('@stellar/stellar-sdk');
+      const attackerKP = Keypair.random();
+      const spoofUrl = `${apiUrl}/api/v1/stream/ledgers?channel=${openCh.channelId}&commitmentKey=${attackerKP.publicKey()}`;
+      const spoofChal = await fetch(spoofUrl);
+      assert.equal(spoofChal.status, 402);
+      const { authorization: forgedAuth } = await createMppChannelCredential({
+        wwwAuthenticate: spoofChal.headers.get('www-authenticate'),
+        commitmentSecret: attackerKP.secret(),
+        action: 'voucher',
+        cumulativeAmount: decimalToStroops('0.01'),
+        allowedChannels: [openCh.channelId],
+      });
+      const spoofAttempt = await fetch(spoofUrl, { headers: { Authorization: forgedAuth } });
+      assert.equal(spoofAttempt.status, 402, `Expected 402 rejecting attacker commitmentKey override, got ${spoofAttempt.status}`);
+      const spoofBody = await spoofAttempt.text();
+      assert.doesNotMatch(spoofBody, /already closed|has been closed/i);
+      assert.match(spoofBody, /signature|verification failed/i, `Expected signature verification failure, got: ${spoofBody.slice(0, 200)}`);
+
+      // (e) Correct-WASM + right-recipient + WRONG-TOKEN (EURC SAC instead of XLM SAC) -> 403 token mismatch
+      const wrongTokCh = await deployPaymentChannel({
+        buyerSecret: wallets.accounts.buyer.secretKey,
+        merchantPublicKey: wallets.accounts.merchant.publicKey,
+        tokenContractId: wallets.assets.EURC.contractId,
+        depositDecimal: '0.05',
+        refundWaitingPeriod: 100,
+      });
+      const badTokRes = await fetch(`${apiUrl}/api/v1/stream/ledgers?channel=${wrongTokCh.channelId}`);
+      assert.equal(badTokRes.status, 403);
+      const badTokJson = await badTokRes.json();
+      assert.equal(badTokJson.error, 'CHANNEL_VERIFICATION_FAILED');
+      assert.match(badTokJson.detail || '', /token mismatch/i);
+
+      // (f) Third-party buyer commitment keypair (NOT demo buyer!) reads CommitmentKey on-chain & streams cleanly
+      const thirdPartyKP = Keypair.random();
+      const tpCh = await deployPaymentChannel({
+        buyerSecret: wallets.accounts.buyer.secretKey,
+        commitmentPublicKey: thirdPartyKP.publicKey(),
+        merchantPublicKey: wallets.accounts.merchant.publicKey,
+        tokenContractId: NATIVE_XLM_SAC,
+        depositDecimal: '0.05',
+        refundWaitingPeriod: 100,
+      });
+      const tpUrl = `${apiUrl}/api/v1/stream/ledgers?channel=${tpCh.channelId}`;
+      const tpChal = await fetch(tpUrl);
+      assert.equal(tpChal.status, 402);
+      const { authorization: tpAuth } = await createMppChannelCredential({
+        wwwAuthenticate: tpChal.headers.get('www-authenticate'),
+        commitmentSecret: thirdPartyKP.secret(),
+        action: 'voucher',
+        cumulativeAmount: decimalToStroops('0.01'),
+        allowedChannels: [tpCh.channelId],
+      });
+      const tpOk = await fetch(tpUrl, { headers: { Authorization: tpAuth } });
+      assert.equal(tpOk.status, 200, `Expected third-party CommitmentKey channel to stream 200, got ${tpOk.status}`);
+      const tpJson = await tpOk.json();
+      assert.equal(tpJson.settlementMode, 'off_chain_voucher');
+
+      // (g) Channel with low refundWaitingPeriod (5 < min 60) -> 403 CHANNEL_VERIFICATION_FAILED
+      const shortWaitCh = await deployPaymentChannel({
+        buyerSecret: wallets.accounts.buyer.secretKey,
+        merchantPublicKey: wallets.accounts.merchant.publicKey,
+        tokenContractId: NATIVE_XLM_SAC,
+        depositDecimal: '0.05',
+        refundWaitingPeriod: 5,
+      });
+      const shortWaitRes = await fetch(`${apiUrl}/api/v1/stream/ledgers?channel=${shortWaitCh.channelId}`);
+      assert.equal(shortWaitRes.status, 403);
+      const shortWaitJson = await shortWaitRes.json();
+      assert.equal(shortWaitJson.error, 'CHANNEL_VERIFICATION_FAILED');
+      assert.match(shortWaitJson.detail || '', /waiting period/i);
+
+      // (h) Closed channel from live 41 -> 403 CHANNEL_VERIFICATION_FAILED (CloseEffectiveAtLedger set on-chain)
+      const closedRes = await fetch(`${apiUrl}/api/v1/stream/ledgers?channel=${liveEvidence.channel.channelId}`);
+      assert.equal(closedRes.status, 403);
+      const closedJson = await closedRes.json();
+      assert.equal(closedJson.error, 'CHANNEL_VERIFICATION_FAILED');
+      assert.match(closedJson.detail || '', /closing or closed|CloseEffectiveAtLedger/i);
+    });
+
+    await test('sec 48: payEndpoint retries paid Idempotency-Key safely (spend caps, dropped-send recordSpend & 409 fail-closed)', async () => {
+      const idemCache = join(tmpDir, 'idem-client-cache.json');
+      const localSpend = join(tmpDir, 'sec48-spend.json');
+      const key = 'payendpoint-idem-retry-48';
+      const first = await payEndpoint(`${apiUrl}/api/v1/network/fees`, {
+        protocol: 'x402',
+        asset: 'EURC',
+        maxSpend: '0.20',
+        allowHosts: ['127.0.0.1'],
+        idempotencyKey: key,
+        idempotencyCacheFile: idemCache,
+        wallets,
+        ledgerFile: localSpend,
+      });
+      assert.equal(first.paid, true);
+      assert.equal(first.idempotentReplay, false);
+
+      // Direct no-credential HTTP call still fails closed with 402 CREDENTIAL_REQUIRED
+      const rawNoCred = await fetch(`${apiUrl}/api/v1/network/fees`, { headers: { 'Idempotency-Key': key } });
+      assert.equal(rawNoCred.status, 402);
+
+      // Retry through payEndpoint resends cached credential -> recovers 200 with idempotentReplay=true & same txHash
+      const retry = await payEndpoint(`${apiUrl}/api/v1/network/fees`, {
+        protocol: 'x402',
+        asset: 'EURC',
+        maxSpend: '0.20',
+        allowHosts: ['127.0.0.1'],
+        idempotencyKey: key,
+        idempotencyCacheFile: idemCache,
+        wallets,
+        ledgerFile: localSpend,
+      });
+      assert.equal(retry.paid, true);
+      assert.equal(retry.idempotentReplay, true);
+      assert.equal(retry.txHash, first.txHash);
+
+      // Stricter maxSpend cap blocks cached retry BEFORE resending
+      await assert.rejects(
+        () => payEndpoint(`${apiUrl}/api/v1/network/fees`, {
+          protocol: 'x402',
+          asset: 'EURC',
+          maxSpend: '0.001',
+          allowHosts: ['127.0.0.1'],
+          idempotencyKey: key,
+          idempotencyCacheFile: idemCache,
+          wallets,
+          ledgerFile: localSpend,
+        }),
+        /Spend cap blocked/i,
+      );
+
+      // (a) Simulate a dropped first send (credential never reaches server), then retry via payEndpoint:
+      // retry settles (!idempotentReplay) and MUST record spend in localSpend!
+      const dropKey = 'payendpoint-drop-48';
+      const dropSpend = join(tmpDir, 'sec48-drop-spend.json');
+      const droppingFetch = async (u, init) => {
+        if (init?.headers?.['PAYMENT-SIGNATURE']) throw new Error('simulated dropped connection');
+        return fetch(u, init);
+      };
+      await assert.rejects(
+        () => payEndpoint(`${apiUrl}/api/v1/network/fees`, {
+          protocol: 'x402',
+          asset: 'EURC',
+          maxSpend: '0.20',
+          allowHosts: ['127.0.0.1'],
+          idempotencyKey: dropKey,
+          idempotencyCacheFile: idemCache,
+          wallets,
+          ledgerFile: dropSpend,
+          fetchImpl: droppingFetch,
+        }),
+        /simulated dropped connection/,
+      );
+      const recovered = await payEndpoint(`${apiUrl}/api/v1/network/fees`, {
+        protocol: 'x402',
+        asset: 'EURC',
+        maxSpend: '0.20',
+        allowHosts: ['127.0.0.1'],
+        idempotencyKey: dropKey,
+        idempotencyCacheFile: idemCache,
+        wallets,
+        ledgerFile: dropSpend,
+      });
+      assert.equal(recovered.paid, true);
+      assert.equal(recovered.idempotentReplay, false);
+      const { readSpendLedger } = await import('../src/cli.js');
+      const dayKey = new Date().toISOString().slice(0, 10);
+      assert.equal(readSpendLedger(dropSpend)?.[dayKey]?.EURC, '100000', 'Dropped-first-send retry must recordSpend!');
+
+      // (b) 409 response on cached replay fails closed without signing a second payment
+      let calls = 0;
+      const conflictFetch = async () => {
+        calls += 1;
+        return new Response(JSON.stringify({ error: 'IDEMPOTENCY_IN_FLIGHT' }), {
+          status: 409,
+          headers: { 'Content-Type': 'application/problem+json' },
+        });
+      };
+      await assert.rejects(
+        () => payEndpoint(`${apiUrl}/api/v1/network/fees`, {
+          protocol: 'x402',
+          asset: 'EURC',
+          maxSpend: '0.20',
+          allowHosts: ['127.0.0.1'],
+          idempotencyKey: key,
+          idempotencyCacheFile: idemCache,
+          wallets,
+          ledgerFile: localSpend,
+          fetchImpl: conflictFetch,
+        }),
+        /HTTP 409.*refusing to sign a second payment/i,
+      );
+      assert.equal(calls, 1, 'Must stop immediately on 409 without fetching 402 or signing again');
     });
   } finally {
     await closeServer(apiApp.server);

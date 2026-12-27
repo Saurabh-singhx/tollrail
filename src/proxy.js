@@ -70,8 +70,16 @@ export async function forwardToUpstream(route, urlObj, { allowedUpstreamHosts = 
   const res = await fetchImpl(targetUrl, {
     method: 'GET',
     headers: safeHeaders,
+    redirect: 'manual',
     signal: AbortSignal.timeout(timeoutMs),
   });
+
+  if (res.status >= 300 && res.status < 400) {
+    const err = new Error(`Upstream redirect blocked by SSRF guard (HTTP ${res.status})`);
+    err.statusCode = 502;
+    err.upstreamStatus = res.status;
+    throw err;
+  }
 
   const bodyText = await res.text();
   if (res.status < 200 || res.status >= 300) {
